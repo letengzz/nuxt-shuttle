@@ -87,7 +87,22 @@ const BOOTSTRAP_REDIRECT = "navigateTo('/setup')";
 
 /** 第 12 项的耗时上限：类型检查在冷启动下几分钟属正常，但卡死必须被终止 */
 const TYPECHECK_TIMEOUT_MS = 300_000;
+/** `--typecheck-timeout` 的合法范围（秒）：低于 30 秒一定会误杀，高于 1 小时等于没设上限 */
+const TYPECHECK_TIMEOUT_RANGE = { min: 30, max: 3600 };
 
+/**
+ * 把「秒」解析成毫秒，顺手校验范围。
+ *
+ * 为什么要给这个旋钮：CI 的冷缓存机器上 `nuxt typecheck` 常常贴着 300 秒，
+ * 用户唯一的出路是整条门禁跳过（那就等于没有类型检查）。给了参数才能只放宽这一项。
+ */
+function parseTypecheckTimeout(seconds) {
+  const value = Number(seconds);
+  if (!Number.isInteger(value) || value < TYPECHECK_TIMEOUT_RANGE.min || value > TYPECHECK_TIMEOUT_RANGE.max) {
+    throw new Error(`--typecheck-timeout 需要一个 ${TYPECHECK_TIMEOUT_RANGE.min}～${TYPECHECK_TIMEOUT_RANGE.max} 的整数秒`);
+  }
+  return value * 1000;
+}
 /* ------------------------------------------------------------------ *
  * 工具
  * ------------------------------------------------------------------ */
@@ -509,11 +524,12 @@ async function checkTypecheck(ctx) {
 
   ctx.notes.push(`第 12 项会执行 \`${label}\`（${hasScript ? 'package.json 里有 typecheck 脚本' : '没有 typecheck 脚本，改为校验 Nuxt 配置能被解析'}）`);
 
-  const result = await runCommand(bin, args, { cwd: ctx.root, timeoutMs: TYPECHECK_TIMEOUT_MS });
+  const timeoutMs = ctx.typecheckTimeoutMs ?? TYPECHECK_TIMEOUT_MS;
+  const result = await runCommand(bin, args, { cwd: ctx.root, timeoutMs });
   if (result.code === 0) return { ok: true, detail: `${label} 退出码 0` };
 
   const reason = result.timedOut
-    ? `超时（${TYPECHECK_TIMEOUT_MS / 1000} 秒）`
+    ? `超时（${timeoutMs / 1000} 秒）`
     : result.spawnError
       ? `无法启动：${result.spawnError}`
       : `退出码 ${result.code}`;
@@ -603,6 +619,7 @@ export async function runVerify(root, options = {}) {
     pkg: null,
     skipInstall: Boolean(options.skipInstall),
     fast: Boolean(options.fast),
+    typecheckTimeoutMs: options.typecheckTimeoutMs ?? TYPECHECK_TIMEOUT_MS,
     depsMissing: false,
     wizardLeft: 0,
     notes: [],
@@ -676,6 +693,7 @@ function printHelp() {
     '用法：node scripts/verify.mjs [选项]',
     '',
     '  --fast             跳过第 12 项（类型检查，最慢的一项）',
+    '  --typecheck-timeout <秒>  第 12 项的超时（默认 300，范围 30～3600）',
     '  --json-lines       每行输出一条 JSON 事件',
     '  --root <dir>       指定仓库根目录（缺省为当前工作目录）',
     '  -h, --help         显示本帮助',
@@ -685,13 +703,18 @@ function printHelp() {
 }
 
 export function parseArgs(argv) {
-  const out = { fast: false, jsonLines: false, root: null, help: false };
+  const out = { fast: false, jsonLines: false, root: null, typecheckTimeoutMs: null, help: false };
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === '--help' || token === '-h') out.help = true;
     else if (token === '--fast') out.fast = true;
     else if (token === '--json-lines') out.jsonLines = true;
-    else if (token === '--root') {
+    else if (token === '--typecheck-timeout') {
+      const value = argv[index + 1];
+      if (!value || value.startsWith('--')) throw new Error('--typecheck-timeout 需要一个秒数');
+      out.typecheckTimeoutMs = parseTypecheckTimeout(value);
+      index += 1;
+    } else if (token === '--root') {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) throw new Error('--root 需要一个路径参数');
       out.root = value;
@@ -713,7 +736,11 @@ export async function runCli(argv) {
     printHelp();
     return 0;
   }
-  return runVerify(args.root ?? process.cwd(), { fast: args.fast, jsonLines: args.jsonLines });
+  return runVerify(args.root ?? process.cwd(), {
+    fast: args.fast,
+    jsonLines: args.jsonLines,
+    ...(args.typecheckTimeoutMs ? { typecheckTimeoutMs: args.typecheckTimeoutMs } : {}),
+  });
 }
 
 /** 直接运行才执行；被 import 时（init 的阶段 5、自测）只提供函数 */
