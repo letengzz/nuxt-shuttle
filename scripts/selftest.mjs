@@ -28,6 +28,7 @@
  *
  * 退出码：0 全绿 / 1 有失败 / 2 参数错误
  */
+import { spawnSync } from 'node:child_process';
 import {
   closeSync,
   existsSync,
@@ -288,6 +289,26 @@ function simulateInstalled(dir) {
       threw = true;
     }
     assert(threw, 'verify 未知参数应抛错');
+
+    // --typecheck-timeout：秒进毫秒出，默认 null（= 走 300 秒常量），越界要拒绝而不是夹紧
+    eq(verifyParseArgs([]).typecheckTimeoutMs, null, '不给参数时该走默认值');
+    eq(verifyParseArgs(['--typecheck-timeout', '600']).typecheckTimeoutMs, 600_000, '秒 → 毫秒');
+    for (const bad of ['10', '4000', 'abc', '60.5']) {
+      let failed = false;
+      try {
+        verifyParseArgs(['--typecheck-timeout', bad]);
+      } catch {
+        failed = true;
+      }
+      assert(failed, `越界/非法值 ${bad} 应抛错（夹紧到边界会让人以为设置生效了）`);
+    }
+    let missingValue = false;
+    try {
+      verifyParseArgs(['--typecheck-timeout', '--fast']);
+    } catch {
+      missingValue = true;
+    }
+    assert(missingValue, '--typecheck-timeout 缺值应抛错，不该把 --fast 当成秒数');
 
     eq(matrixParseArgs(['--dry-run-all', '--json']).json, true, 'matrix --json');
     eq(matrixParseArgs(['--filter', 'ui=nuxt-ui']).filter.ui, 'nuxt-ui', 'matrix --filter');
@@ -1227,6 +1248,47 @@ function simulateInstalled(dir) {
     assert(!mutatedCtx.generatedFiles.includes('app/stores/app.ts'), '变异：测试栈移除 store 后，test-only 计划不该再生成它');
   });
 
+  g.check('B1c Arco：没有官方 Nuxt 模块，必须自带插件文件 + build.transpile', async () => {
+    // Arco 是「无官方 Nuxt 模块」那一类组件库：组件不会自动注册，SSR 侧还会因为
+    // main 指向 CJS 而拿到 `{ default }`。所以三件事缺一不可 —— 插件文件、转译配置、样式入口。
+    // 这三样都在数据层声明，这条断言盯的就是「声明齐了没有」和「模板真的存在」。
+    const arco = BY_KEY.get('ui').options.find((o) => o.value === 'arco');
+    assert(arco, 'ui 组里找不到 arco 候选');
+    hasAll(arco.deps, ['@arco-design/web-vue'], 'arco 的依赖');
+    eq(arco.modules, [], 'arco 不该声明 Nuxt 模块（没有官方模块）');
+    includes(arco.files, 'app/plugins/arco.ts', 'arco 必须生成插件文件');
+
+    const ctx = ctxOf({ ui: 'arco' });
+    includes(ctx.plan.generatedFiles, 'app/plugins/arco.ts', 'arco 计划里要有插件文件');
+    includes(ctx.plan.deps, '@arco-design/web-vue', 'arco 计划里要有依赖');
+    // 样式入口落在 ui 槽：必须在 base.css 之后，否则每个组件都要跟基线样式打架。
+    const arcoCss = ctx.plan.cssEntries.indexOf('@arco-design/web-vue/dist/arco.css');
+    const baseCss = ctx.plan.cssEntries.indexOf('~/assets/styles/base.css');
+    assert(arcoCss === baseCss + 1, `arco.css 应紧跟 base.css，实际顺序 ${JSON.stringify(ctx.plan.cssEntries)}`);
+    // 转译配置进 MODULE_OPTIONS 区间（不是手写区），重跑引擎可恢复。
+    includes(ctx.sections['nuxt.config.ts'].MODULE_OPTIONS, "transpile: ['@arco-design/web-vue']", 'arco 的 build.transpile');
+
+    // 模板必须真的存在：plan 只记路径，文件不在的话 preflight 才会报错 —— 那时已经动过手了。
+    const tpl = join(TEMPLATE_ROOT, 'scripts/templates/generated/app/plugins/arco.ts');
+    assert(existsSync(tpl), '插件模板 scripts/templates/generated/app/plugins/arco.ts 不存在');
+    const src = readFileSync(tpl, 'utf8');
+    includes(src, 'ArcoVue', '插件模板要注册组件');
+    includes(src, 'ArcoVueIcon', '插件模板要注册图标（否则 <icon-*> 渲染不出来）');
+    assert(/defineNuxtPlugin/.test(src), '插件模板要导出 defineNuxtPlugin');
+
+    // 变异对照：去掉文件的声明，计划里就不该再生成它 —— 证明断言比的是候选声明本身。
+    const mutated = buildPlan({
+      ...OPTIONS,
+      groups: OPTIONS.groups.map((grp) => ({
+        ...grp,
+        options: grp.options.map((opt) => (opt.value === 'arco'
+          ? { ...opt, files: [] }
+          : opt)),
+      })),
+    }, { selection: { ui: 'arco' }, lockfile: ctx.plan.lockfile });
+    assert(!mutated.generatedFiles.includes('app/plugins/arco.ts'), '变异：去掉声明后不该再生成插件文件');
+  });
+
   g.check('B2 每个预处理器的生成文件与样式入口', async () => {
     for (const item of BY_KEY.get('preprocessor').options) {
       const ctx = ctxOf({ preprocessor: item.value });
@@ -1507,6 +1569,43 @@ function simulateInstalled(dir) {
     const text = describeSelection(OPTIONS, DEFAULTS);
     for (const key of BY_KEY.keys()) includes(text, `${key}=`, `签名里的 ${key}`);
   });
+
+  g.check('B13 候选的 config 段落顶层键互不重复（都拼进同一个 MODULE_OPTIONS 区间）', async () => {
+    // 所有候选的 config 是**拼在一起**塞进 TEMPLATE:MODULE_OPTIONS 的：
+    // 两个候选都写 `build: {...}` 时，拼出来就是对象字面量里的重复键，
+    // TS 报错之前 JSON 也看不出来 —— 只有真的构建才会炸，而且只在「同时选了两个」时炸。
+    // 矩阵只枚举 4 个单选组、多选取默认值，所以这条必须单独盯。
+    const topKeys = (options) => {
+      const seen = new Map();
+      const dups = [];
+      for (const grp of options.groups) {
+        for (const opt of grp.options) {
+          if (!opt.config) continue;
+          const match = /^\s*([A-Za-z_$][\w$]*)\s*:/.exec(opt.config);
+          assert(match, `${opt.value} 的 config 不是「键: 值」的形式`);
+          const key = match[1];
+          if (seen.has(key)) dups.push(`${key}（${seen.get(key)} 与 ${opt.value}）`);
+          else seen.set(key, opt.value);
+          assert(/,\s*$/.test(opt.config), `${opt.value} 的 config 必须以逗号结尾（会被直接拼进对象字面量）`);
+        }
+      }
+      return dups;
+    };
+
+    eq(topKeys(OPTIONS), [], '重复的顶层配置键');
+
+    // 变异对照：给两个候选塞同一个键，检查必须报出来 —— 证明这条真的在比对。
+    const mutated = {
+      ...OPTIONS,
+      groups: OPTIONS.groups.map((grp) => ({
+        ...grp,
+        options: grp.options.map((opt) => (opt.value === 'arco'
+          ? { ...opt, config: 'site: { url: \'https://example.com\' },' }
+          : opt)),
+      })),
+    };
+    assert(topKeys(mutated).length > 0, '变异：重复键必须被这条断言抓到');
+  });
 }
 
 /* ================================================================== *
@@ -1580,6 +1679,38 @@ function simulateInstalled(dir) {
     assert(exists(dir, WIZARD_FILES[0]), '回滚应恢复引导器文件');
     assert(!exists(dir, 'app/stores'), '回滚应清掉空目录 app/stores');
     assert(!exists(dir, 'deploy'), '回滚应清掉空目录 deploy');
+  });
+  g.check('C7 回滚不删「快照之后被 git 跟踪」的文件（过期 manifest 防误删）', async () => {
+    // manifest 的 existed:false 只说明「初始化前没有」，不说明「现在还是残留」。
+    // 快照过期时（初始化后你写了代码、又提交过），照删就是丢工作。
+    const dir = freshRepo('c7');
+    const res = await initRepo(dir, { ui: 'arco', render: 'ssr' });
+    eq(res.code, 0, '初始化退出码');
+    // arco 的插件文件是 init 生成的，manifest 里必然记着 existed:false
+    assert(exists(dir, 'app/plugins/arco.ts'), 'init 应生成 app/plugins/arco.ts');
+
+    const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+    const probe = git('--version');
+    if (probe.error) return; // 环境里没有 git：这条只剩「跳过不报错」，不假装验证过
+    git('init', '-q');
+    // 只 add 不 commit：git 的「跟踪」判据就是索引里有没有条目，提交与否不影响结论。
+    const added = git('add', 'app/plugins/arco.ts');
+    eq(added.status, 0, 'git add 应成功');
+
+    const out = capturingEmitter();
+    eq(await engineCli(['--root', dir, '--rollback'], { out }), 0, '回滚退出码（保留不是失败）');
+    assert(exists(dir, 'app/plugins/arco.ts'), '被 git 跟踪的文件不该被回滚删掉');
+    includes(out.text(), '已被 git 跟踪', '回滚要说明为什么留下它');
+    includes(out.text(), 'git rm app/plugins/arco.ts', '回滚要给出真的想删时的命令');
+    // 对照：没被跟踪的生成文件照旧删掉 —— 否则这条保护会把整轮回滚变成空转
+    assert(!exists(dir, 'template.config.json'), '未被跟踪的小票仍应删除');
+
+    // 变异对照：目录里没有 .git 时，同一个文件必须被删（证明保护来自 git 判据，不是别的分支）
+    const plain = freshRepo('c7b');
+    await initRepo(plain, { ui: 'arco', render: 'ssr' });
+    assert(exists(plain, 'app/plugins/arco.ts'), '对照仓库应先生成插件文件');
+    eq(await engineCli(['--root', plain, '--rollback'], { out: capturingEmitter() }), 0, '对照回滚退出码');
+    assert(!exists(plain, 'app/plugins/arco.ts'), '没有 git 时按原语义删除');
   });
 }
 
@@ -2158,14 +2289,14 @@ function simulateInstalled(dir) {
       .map((key) => BY_KEY.get(key).options.length)
       .reduce((a, b) => a * b, 1);
     eq(combos.length, expected, '组合数');
-    eq(combos.length, 240, '名义组合数（与文档一致）');
-    eq(new Set(combos.map((c) => describeSelection(OPTIONS, normalizeSelection(OPTIONS, c)))).size, 240, '组合应当互不相同');
+    eq(combos.length, 288, '名义组合数（与文档一致）');
+    eq(new Set(combos.map((c) => describeSelection(OPTIONS, normalizeSelection(OPTIONS, c)))).size, 288, '组合应当互不相同');
   });
 
-  g.check('G2 全矩阵扫描：176 有效 / 64 阻断 / 0 失败', async () => {
+  g.check('G2 全矩阵扫描：224 有效 / 64 阻断 / 0 失败', async () => {
     const result = scanMatrix(SHARED_REPO, {});
-    eq(result.nominal, 240, '名义组合数');
-    eq(result.valid, 176, '有效组合数');
+    eq(result.nominal, 288, '名义组合数');
+    eq(result.valid, 224, '有效组合数');
     eq(result.blocked, 64, '阻断组合数');
     eq(result.experimental, 48, '其中实验性阻断数');
     eq(result.failures.length, 0, `失败组合：${JSON.stringify(result.failures.slice(0, 3))}`);
@@ -2174,7 +2305,7 @@ function simulateInstalled(dir) {
 
   g.check('G3 解除实验性后有效集扩大（Vuetify 48 种回到可选）', async () => {
     const result = scanMatrix(SHARED_REPO, { allowExperimental: true });
-    eq(result.valid, 224, '允许实验性时的有效组合数');
+    eq(result.valid, 272, '允许实验性时的有效组合数');
     eq(result.blocked, 16, '允许实验性时的阻断组合数');
     eq(result.failures.length, 0, '失败组合');
   });

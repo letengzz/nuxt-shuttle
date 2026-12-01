@@ -106,11 +106,16 @@ nuxt-shuttle/
 
 | 文件 | 区间键 | 内容 |
 | --- | --- | --- |
+| `nuxt.config.ts` | `TEMPLATE:IMPORTS` | 顶层 `import`（如 Tailwind 的 vite 插件） |
 | `nuxt.config.ts` | `TEMPLATE:MODULES` | `modules: [...]` |
+| `nuxt.config.ts` | `TEMPLATE:MODULE_OPTIONS` | 各候选自己的配置段（`build.transpile`、`i18n`、`site` 等） |
+| `nuxt.config.ts` | `TEMPLATE:VITE` | `vite: { plugins: [...] }` |
 | `nuxt.config.ts` | `TEMPLATE:CSS` | `css: [...]` |
 | `nuxt.config.ts` | `TEMPLATE:RUNTIME` | `runtimeConfig: {...}` |
+| `nuxt.config.ts` | `TEMPLATE:RENDER` | `ssr` / `nitro.preset` / `routeRules` |
 | `nuxt.config.ts` | `TEMPLATE:TYPESCRIPT` | `typescript: {...}` |
 | `package.json` | `TEMPLATE:SCRIPTS` | 生成的 npm scripts |
+| `pnpm-workspace.yaml` | `TEMPLATE:ALLOW_BUILDS` | pnpm 11 的 `allowBuilds` 白名单（必须在 install 之前写好） |
 
 规则：marker 必须成对出现（缺一个引擎直接报错退出）；引擎**只替换两个 marker 之间的
 全部内容**；区间之外的「手写区」逐字节不动。
@@ -154,8 +159,9 @@ node scripts/init.mjs --selection ./sel.json             # 真正执行
 node scripts/init.mjs --check                            # 漂移检测（可挂 CI）
 node scripts/init.mjs --rollback                         # 回到最近一次快照
 node scripts/verify.mjs                                  # 12 项产物复核
+node scripts/verify.mjs --typecheck-timeout 600           # 冷缓存机器上放宽第 12 项（默认 300 秒，范围 30～3600）
 node scripts/selftest.mjs                                # 引擎自测（含变异测试）
-node scripts/matrix.mjs --dry-run-all                    # 176 种有效组合全矩阵（名义 240，阻断 64）
+node scripts/matrix.mjs --dry-run-all                    # 224 种有效组合全矩阵（名义 288，阻断 64）
 node scripts/run-gates.mjs --list                        # 打印门禁清单
 ```
 
@@ -198,8 +204,8 @@ node scripts/run-gates.mjs
 
 ## 组合数与规则
 
-三维（UI 5 × 预处理器 4 × 原子化 3）+ 渲染模式 4，名义 240 种；剔除被 `block` 规则
-禁掉的 64 种（Nuxt UI + UnoCSS 16 种、Vuetify 实验性 48 种），**有效组合 176 种**，
+三维（UI 6 × 预处理器 4 × 原子化 3）+ 渲染模式 4，名义 288 种；剔除被 `block` 规则
+禁掉的 64 种（Nuxt UI + UnoCSS 16 种、Vuetify 实验性 48 种），**有效组合 224 种**，
 由 `scripts/matrix.mjs` 全矩阵扫描（数字由脚本实时统计，不写死）。
 
 规则分三层，**只有 `block` 会禁用提交**：`block` 会导致构建失败或运行冲突，
