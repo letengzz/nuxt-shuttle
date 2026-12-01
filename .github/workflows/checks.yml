@@ -1,0 +1,37 @@
+# 模板本体的持续集成。
+#
+# 只跑两条门禁：全矩阵 dry-run 与引擎自测 —— 它们的 requires 都是空数组
+# （见 scripts/gates.json），也就是说**不需要 node_modules** 就能跑。
+# 这不是巧合，是模板刻意保持的性质：引擎要在「还没装依赖」的仓库里工作，
+# 自测也一样。于是 CI 不必 pnpm install，一条命令几十秒出结果；
+# 反过来说，哪天有人往引擎里加了第三方 import，A6 会先报红，CI 也不会因此变慢。
+#
+# 产物级的门禁（verify / drift / lint / test / typecheck）依赖 template.config.json
+# 与已安装的依赖，只能在「初始化之后的仓库」里跑，因此不在这里重复。
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  template:
+    name: 模板本体门禁
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # 版本与 README「环境要求」一致：Node >= 22.12 才能跑 Nuxt 4.6。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 门禁清单只认 scripts/gates.json；这里用 --skip 排除产物级条目，
+      # 而不是把两条命令抄一遍 —— 抄一遍就多了一个会漂移的事实来源。
+      - name: 门禁（matrix + engine-selftest）
+        run: node scripts/run-gates.mjs --skip verify,drift,lint,test,typecheck

@@ -74,6 +74,8 @@ nuxt-shuttle/
 │  ├─ matrix.mjs                     # 全矩阵 dry-run
 │  ├─ gates.json / run-gates.mjs     # 门禁清单与运行器
 │  └─ templates/                     # 初始化后要落盘的基线文件模板
+├─ docs/gates.md                     # 门禁命令速查（--check 反查它，防命令与文档脱节）
+├─ .github/workflows/checks.yml      # 模板本体 CI（初始化时删除：产物里没有 options.json）
 ├─ nuxt.config.ts                    # 含 8 个 marker 区间
 ├─ package.json                      # 含 1 个 marker 区间（scripts）
 └─ pnpm-workspace.yaml               # 含 1 个 marker 区间（ALLOW_BUILDS）
@@ -179,8 +181,17 @@ node scripts/run-gates.mjs
 `--check` 是这套模板真正的长期价值：模板的价值不在初始化那一刻，而在**半年后**。
 把它挂进 CI，任何对生成区的悄悄修改都会被拦住。
 
+模板本体自带一条最小流水线（`.github/workflows/checks.yml`），它只跑**不依赖依赖**的两条门禁 ——
+`matrix` 与 `engine-selftest` 的 `requires` 都是空数组，所以 CI 不需要 `pnpm install`：
+
 ```yaml
-# CI 里加一条（完整流水线见 docs 的「部署与上线」）
+# 模板本体（本仓库）
+- run: node scripts/run-gates.mjs --skip verify,drift,lint,test,typecheck
+```
+
+初始化之后的**产物仓库**再挂这两条（依赖已安装、快照已存在）：
+
+```yaml
 - run: node scripts/init.mjs --check
 - run: node scripts/verify.mjs --fast
 ```

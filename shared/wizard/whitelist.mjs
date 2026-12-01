@@ -43,6 +43,9 @@ export const WIZARD_FILES = [
   'server/utils/wizard/body.ts',
   // dev-only 的令牌注入插件：它的唯一作用是给选择页发令牌，页面没了它就没有意义
   'server/plugins/wizard-token.ts',
+  // 模板本体自己的 CI（只跑 matrix + engine-selftest）。产物里 options.json 已被删除，
+  // 这两条门禁也就无从跑起，留着只会让产物仓库的 CI 一直红。
+  '.github/workflows/checks.yml',
 ];
 
 /**
