@@ -67,6 +67,27 @@
           ]
         },
         {
+          "value": "arco",
+          "label": "Arco Design Vue",
+          "desc": "字节系中后台组件库，MIT 许可，组件与图标全局注册",
+          "note": "arco + app/plugins/arco.ts + build.transpile + arco.css（无官方 Nuxt 模块，走插件全局注册）",
+          "deps": [
+            "@arco-design/web-vue"
+          ],
+          "devDeps": [],
+          "modules": [],
+          "files": [
+            "app/plugins/arco.ts"
+          ],
+          "css": [
+            {
+              "path": "@arco-design/web-vue/dist/arco.css",
+              "slot": "ui"
+            }
+          ],
+          "config": "build: {\n  // @arco-design/web-vue 的 main 指向 CJS 产物，SSR 侧被外部化后默认导入会拿到 {\n  // default: ... }；交给 Vite 转译一遍最稳。\n  transpile: ['@arco-design/web-vue'],\n},"
+        },
+        {
           "value": "nuxt-ui",
           "label": "Nuxt UI",
           "desc": "面向 C 端的现代设计语言，自带深色模式",
