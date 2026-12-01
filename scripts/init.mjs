@@ -33,6 +33,7 @@
  * 这样 scripts/selftest.mjs 可以在同一个进程里直接 import 并驱动它。
  * 受限环境里 spawnSync 可能直接失败，进程内调用是唯一可靠的测试形态。
  */
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
@@ -1350,6 +1351,29 @@ function runCheck(root, out) {
  * --rollback
  * ------------------------------------------------------------------ */
 
+/**
+ * 这个路径是否已被 git 跟踪？
+ *
+ * 为什么回滚要看它：manifest 里 `existed: false` 的意思是「初始化前这里没有这个文件」，
+ * 回滚的语义就是把它们删掉。但如果快照已经很旧 —— 初始化之后你写过代码、又 commit 过 ——
+ * 那个「新建文件」现在是你仓库里的正式内容，删掉就是丢工作。
+ * git 能回答这个问题，比让用户逐条核对 manifest 靠谱得多。
+ *
+ * 判据只用 `ls-files --error-unmatch`（跟踪 = 有索引条目），不看工作区是否干净：
+ * 未提交的新改动也会被杀掉，那同样属于「你的东西」。
+ */
+function isGitTracked(root, relPath) {
+  // 没有 .git 就不是仓库，直接给 false，省得每个文件都 spawn 一次 git
+  if (!existsSync(resolve(root, '.git'))) return false;
+  const result = spawnSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', relPath], {
+    stdio: 'ignore',
+  });
+  // spawnSync 在 git 不在 PATH 时返回 error（ENOENT）：这里**不能**把「判断不了」当成
+  // 「没被跟踪」，否则等于没有这道保护。返回 null 让调用方按「未知」处理。
+  if (result.error) return null;
+  return result.status === 0;
+}
+
 function runRollback(root, out) {
   const started = Date.now();
   const base = resolve(root, BACKUP_DIR);
@@ -1386,7 +1410,9 @@ function runRollback(root, out) {
 
   let restored = 0;
   let deleted = 0;
+  let kept = 0;
   const failures = [];
+  const keptPaths = [];
 
   for (const entry of manifest) {
     let abs;
@@ -1410,6 +1436,20 @@ function runRollback(root, out) {
     }
 
     if (existsSync(abs)) {
+      // 删之前先问一句 git：快照之后被提交过的文件不是「残留」，是你的代码。
+      const tracked = isGitTracked(root, entry.path);
+      if (tracked === true) {
+        kept += 1;
+        keptPaths.push(entry.path);
+        continue;
+      }
+      if (tracked === null) {
+        // git 跑不起来就别赌：宁可留一个文件（用户会看见提示），也不要误删。
+        kept += 1;
+        keptPaths.push(entry.path);
+        failures.push(`无法确认 ${entry.path} 是否被 git 跟踪（git 不可用），已保留，请手工核对`);
+        continue;
+      }
       try {
         unlinkSync(abs);
         deleted += 1;
@@ -1431,8 +1471,16 @@ function runRollback(root, out) {
   out.emit({
     type: 'log',
     level: 'info',
-    line: `恢复 ${restored} 个文件 / 删除 ${deleted} 个新建文件 / 清理 ${report.prunedDirs.length} 个目录`,
+    line: `恢复 ${restored} 个文件 / 删除 ${deleted} 个新建文件 / 清理 ${report.prunedDirs.length} 个目录`
+      + (kept ? ` / 保留 ${kept} 个已被 git 跟踪的文件` : ''),
   });
+  for (const rel of keptPaths) {
+    out.emit({
+      type: 'log',
+      level: 'warn',
+      line: `跳过删除 ${rel}：它已被 git 跟踪，说明是快照之后你自己提交的代码。确认要删请用 git rm ${rel}`,
+    });
+  }
   out.emit({ type: 'log', level: 'info', line: `已恢复到 ${BACKUP_DIR}/${stamp} 的状态` });
 
   if (depsForHint.length) {
@@ -1705,4 +1753,6 @@ export const internals = {
   nodeModulesOwner,
   needsModulesSwitch,
   foreignTreeHint,
+  isGitTracked,
+  runRollback,
 };
