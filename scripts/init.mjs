@@ -34,7 +34,7 @@
  * 受限环境里 spawnSync 可能直接失败，进程内调用是唯一可靠的测试形态。
  */
 import { createHash } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -300,10 +300,18 @@ function humanizeSections(sections) {
 /**
  * 把相对路径拼成绝对路径，并保证它落在仓库内。
  *
- * 三种拒绝都要有，缺一不可：
+ * 四种拒绝都要有：
  *   ① 通配符 —— 出现 * 或 ? 说明有人想用模式匹配删文件，那是本方案明令禁止的；
  *   ② `..` 段 —— 显式拒绝，不依赖下面那条前缀检查「顺手」拦下；
- *   ③ 前缀检查 —— 兜底，处理符号链接与盘符差异等前缀之外的情况。
+ *   ③ 前缀检查 —— 挡住 `a/../../b` 这类拼接，以及盘符/大小写差异；
+ *   ④ 真实路径检查 —— 前缀是**字符串**比较，管不住「仓库内的路径本身是符号链接」
+ *      的情况：`app/ → /Users/me/business/`，把它拼出来仍然是 `<root>/app/x`，
+ *      但 writeFileSync 会跟着链接写到仓库外。所以拼完还要 realpath 一次。
+ *
+ * ④ 只对**存在的段落**求 realpath：初始化要写的新文件大多还不存在，从目标往上一路
+ * 找到第一个存在的祖先做检查即可（`..` 与通配符已在 ①② 拒绝，剩下不存在的段落
+ * 只可能是普通文件名，不会再改变解析结果）。仓库根自身也可能是个符号链接
+ * （macOS 的 /tmp、CI 的挂载点都常见），所以基准也用 realpath 后的 root 比。
  */
 export function safeJoin(root, rel) {
   if (typeof rel !== 'string' || rel.length === 0) {
@@ -320,7 +328,40 @@ export function safeJoin(root, rel) {
   if (abs !== root && !abs.startsWith(prefix)) {
     throw new Error(`路径越出仓库根目录：${rel} → ${abs}`);
   }
+  assertNoSymlinkEscape(root, abs, rel);
   return abs;
+}
+
+/**
+ * ④ 的实现：沿 realpath 的解析结果判断是否仍在仓库内。
+ *
+ * 循环不会失控：每次向上退一层，到文件系统根就停；root 一定存在（初始化时 cwd 就在那儿），
+ * 所以最迟在 root 处命中 existsSync 为真。ELOOP（循环链接）这类错误直接向上抛 —— 拒绝比猜安全。
+ */
+function assertNoSymlinkEscape(root, abs, rel) {
+  let realRoot;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    // root 都不存在时没什么可检查的，后面的写入会自己报错
+    return;
+  }
+  const realPrefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
+  let probe = abs;
+  for (;;) {
+    try {
+      const real = realpathSync(probe);
+      if (real !== realRoot && !real.startsWith(realPrefix)) {
+        throw new Error(`路径经符号链接越出仓库根目录：${rel} → ${real}`);
+      }
+      return;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      const parent = dirname(probe);
+      if (parent === probe) return; // 兜底：退到根仍未命中（root 不存在的极端情况）
+      probe = parent;
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ *

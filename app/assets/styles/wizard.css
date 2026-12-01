@@ -722,6 +722,15 @@ html:has(dialog[open]) {
   color: var(--fg);
 }
 
+/* 失败停在哪一步要一眼可见：只置灰所有胶囊的话，用户得逐个读标签才知道断点。
+   不用 !important，靠选择器顺序压在 .is-active / .is-done 之后。 */
+.steps li.is-failed {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-weight: 600;
+}
+
 /* 阶段进度条：原生 <progress> 的语义与外观是分开的，所以宽度由 value 决定，
    不需要在模板里写行内 style —— 布局仍然只写在样式表里。
    三条伪元素缺一不可：Chrome/Safari 走 -webkit-，Firefox 走 -moz-。 */
@@ -752,6 +761,15 @@ html:has(dialog[open]) {
   border-radius: 999px;
   background: var(--brand-500);
   transition: width 0.3s var(--ease);
+}
+
+/* 失败态的填充色换成告警色：条形长度仍表示「走到第几步」，颜色表示「这一步没过」。 */
+.steps__meter.is-failed::-webkit-progress-value {
+  background: var(--danger);
+}
+
+.steps__meter.is-failed::-moz-progress-bar {
+  background: var(--danger);
 }
 
 .steps__elapsed {

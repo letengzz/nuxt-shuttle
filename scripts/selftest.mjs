@@ -37,6 +37,7 @@ import {
   readFileSync,
   readdirSync,
   readSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -66,7 +67,7 @@ import {
   rewriteSection,
 } from '../shared/wizard/sections.mjs';
 import { KEEP_FILES, WIZARD_FILES, isKeptPath } from '../shared/wizard/whitelist.mjs';
-import { runCli as engineCli, internals as engineInternals, parseArgs as engineParseArgs } from './init.mjs';
+import { runCli as engineCli, internals as engineInternals, parseArgs as engineParseArgs, safeJoin } from './init.mjs';
 import { enumerate, parseArgs as matrixParseArgs, scan as scanMatrix } from './matrix.mjs';
 import { capturingEmitter, ensureDir, exists, makeRepo, readText, runDir, writeJson } from './lib/sandbox.mjs';
 import { checkRequires, exitCodeFor, formatState, internals as gatesInternals, parseCommand } from './run-gates.mjs';
@@ -1053,6 +1054,119 @@ function simulateInstalled(dir) {
     for (const rel of ['app/utils/wizard/log-tail.mjs', 'server/utils/wizard/body.ts']) {
       assert(WIZARD_FILES.includes(rel), `${rel} 必须进删除白名单`);
     }
+  });
+
+  g.check('A21 路径白名单：符号链接不能把写入带出仓库', async () => {
+    // safeJoin 的前缀检查是**字符串**比较，管不住「仓库内的目录本身是符号链接」。
+    // 这个用例把那条链路真的搭出来：repo/app/linked → repo 外的目录。
+    const base = ensureDir(join(RUN_DIR, 'a21-symlink'));
+    const repo = ensureDir(join(base, 'repo'));
+    const outside = ensureDir(join(base, 'outside'));
+    ensureDir(join(repo, 'app'));
+
+    // 前提：正常路径（含尚不存在的嵌套文件）照旧通过 —— 新增检查不能把正常写入也拦下。
+    eq(safeJoin(repo, 'app/pages/new.vue'), join(repo, 'app/pages/new.vue'), '普通相对路径应原样解析');
+    eq(safeJoin(repo, 'app/deep/nested/dir/file.ts'), join(repo, 'app/deep/nested/dir/file.ts'), '不存在的嵌套路径也应通过');
+
+    const link = join(repo, 'app', 'linked');
+    try {
+      symlinkSync(outside, link, 'dir');
+    } catch (err) {
+      if (err.code === 'EPERM' || err.code === 'EEXIST') {
+        // Windows 上建目录链接需要开发者模式/管理员权限；跳过而不是误报失败。
+        return;
+      }
+      throw err;
+    }
+
+    // 变异对照：只用字符串前缀的老实现会放行 —— 证明下面那条断言不是在装饰。
+    const legacy = (root, rel) => resolve(root, rel);
+    eq(legacy(repo, 'app/linked/steal.ts').startsWith(repo), true, '变异：老实现（纯前缀）会放行越界路径');
+
+    let escaped = null;
+    try {
+      escaped = safeJoin(repo, 'app/linked/steal.ts');
+    } catch (err) {
+      escaped = err.message;
+    }
+    assert(
+      typeof escaped === 'string' && /符号链接/.test(escaped),
+      `仓库内的目录链接到仓库外时必须拒绝，实际：${escaped}`,
+    );
+
+    // 指向**仓库内**的链接不该被误杀：检查的是「有没有出去」，不是「有没有链接」。
+    ensureDir(join(repo, 'app', 'real'));
+    try {
+      symlinkSync(join(repo, 'app', 'real'), join(repo, 'app', 'alias'), 'dir');
+    } catch (err) {
+      if (err.code !== 'EPERM' && err.code !== 'EEXIST') throw err;
+      return;
+    }
+    eq(safeJoin(repo, 'app/alias/ok.ts'), join(repo, 'app/alias/ok.ts'), '指向仓库内的链接应照常放行');
+
+    // 文件级链接同理：目标在仓库外时，写入会跟着链接跑。
+    const outsideFile = join(outside, 'secret.json');
+    writeFileSync(outsideFile, '{}', 'utf8');
+    try {
+      symlinkSync(outsideFile, join(repo, 'leak.json'), 'file');
+    } catch (err) {
+      if (err.code !== 'EPERM' && err.code !== 'EEXIST') throw err;
+      return;
+    }
+    let fileEscaped = null;
+    try {
+      fileEscaped = safeJoin(repo, 'leak.json');
+    } catch (err) {
+      fileEscaped = err.message;
+    }
+    assert(/符号链接/.test(String(fileEscaped)), `指向仓库外的文件链接必须拒绝，实际：${fileEscaped}`);
+  });
+
+  g.check('A22 调度器收尾：临时目录有清理、spawn 失败也不悬挂', async () => {
+    const streamSrc = readFileSync(join(TEMPLATE_ROOT, 'server/utils/wizard/stream.ts'), 'utf8');
+
+    // ① 工作目录改用常量前缀：清扫逻辑与创建逻辑必须认同一个前缀，否则永远清不到。
+    assert(/const TEMP_PREFIX = 'nuxt-shuttle-init-'/.test(streamSrc), '临时目录前缀要是单一常量');
+    assert(/mkdtemp\(join\(tmpdir\(\), TEMP_PREFIX\)\)/.test(streamSrc), '创建工作目录必须复用 TEMP_PREFIX');
+    assert(/if \(!name\.startsWith\(TEMP_PREFIX\)\) continue;/.test(streamSrc), '清扫只认自己的前缀，别碰别人放在临时目录里的东西');
+
+    // ② 过期清扫要有时长与数量上限：没有上限的清理会阻塞首个请求。
+    assert(/const TEMP_TTL_MS = 24 \* 60 \* 60 \* 1000/.test(streamSrc), '过期目录要有明确保留时长');
+    assert(/const TEMP_SWEEP_LIMIT = \d+/.test(streamSrc) && /removed >= TEMP_SWEEP_LIMIT/.test(streamSrc), '单次清扫要有数量上限');
+    assert(/if \(sweptTempDirs\) return;/.test(streamSrc), '清扫每个进程只做一次（初始化不是高频操作）');
+
+    // ③ 只在成功时删自己的目录：失败时锁文件指着 events.jsonl，删了就把失败原因丢了。
+    assert(/if \(code === 0\) void cleanupTempDir\(dir\);/.test(streamSrc), '只在成功收尾时清理临时目录');
+    assert(/lock\?\.logFile|events\.jsonl/.test(streamSrc), '调度器要知道日志文件落在临时目录里（失败时要留）');
+
+    // ④ 收尾只发生一次：spawn 失败时 Node 只保证 'error'，不保证后面还有 'close'。
+    assert(/const finish = \(code: number, signal: string \| null\): void => \{[\s\S]{0,200}?if \(finished\) return;/.test(streamSrc), 'finish 必须幂等');
+    assert(/child\.on\('error'[\s\S]{0,400}?finish\(-1, null\);/.test(streamSrc), "spawn 失败（'error'）也要收尾，否则 SSE 会一直挂着");
+    assert(/child\.on\('close', \(code, signal\) => finish\(code \?\? -1, signal \?\? null\)\)/.test(streamSrc), '正常结束走同一个收尾函数');
+    assert(!/await new Promise<void>\(\(resolveStream\) => \{/.test(streamSrc), '不许退回「只在 close 里 resolve」的写法');
+  });
+
+  g.check('A23 失败态的进度区：说清停在哪一步，不继续报百分比', async () => {
+    const panel = readFileSync(join(TEMPLATE_ROOT, 'app/components/wizard/ProgressStream.vue'), 'utf8');
+    const css = readFileSync(join(TEMPLATE_ROOT, 'app/assets/styles/wizard.css'), 'utf8');
+
+    // 读屏文本在失败态必须改口：进度条停在 40% 时念「第 3 / 5 步」会被当成「还在跑」。
+    assert(
+      /const progressLabel = computed\(\(\) => \{[\s\S]{0,400}?props\.status === 'failed'[\s\S]{0,300}?初始化失败/.test(panel),
+      '进度条无障碍文本在失败态必须明说「初始化失败」',
+    );
+    assert(/初始化失败：停在第 \$\{stageNumber\.value\}/.test(panel), '读屏文案要带「停在第 n 步」');
+    assert(/if \(props\.status === 'failed'\) \{[\s\S]{0,200}?步失败\$\{name\}/.test(panel), '可视文案要带「第 n / m 步失败：阶段名」');
+    assert(/v-if="stageNumber">\{\{ stepSummary \}\}/.test(panel), '模板改用 stepSummary（三态文案集中在一处）');
+    assert(!/status === 'done' \? `全部 \$\{stages\.length\} 步已完成`/.test(panel), '模板里不许再留三态三元表达式');
+
+    // 视觉落点：失败的那一步与进度条填充都要有告警色，否则用户得逐个读标签找断点。
+    assert(/'is-failed': index === props\.stageIndex && props\.status === 'failed'/.test(panel), '失败阶段要有自己的类名');
+    assert(/\.steps li\.is-failed \{[\s\S]{0,200}?var\(--danger\)/.test(css), '失败阶段要有告警色样式');
+    assert(/:class="\{ 'is-failed': status === 'failed' \}"/.test(panel), '进度条要按状态切换样式');
+    assert(/\.steps__meter\.is-failed::-webkit-progress-value \{[\s\S]{0,120}?var\(--danger\)/.test(css), '失败态进度条填充要变色');
+    // 只查声明本身（`xxx: yyy !important;`），注释里提到这个词不算违反纪律。
+    assert(!/:[^;{}]*!important\s*;/.test(css), '样式升级靠选择器顺序，不用 !important 声明');
   });
 }
 

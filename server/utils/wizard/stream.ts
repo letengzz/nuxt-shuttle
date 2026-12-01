@@ -1,9 +1,10 @@
 /**
  * /api/wizard/init 的调度器 —— 只做两件事：把选择交给引擎、把引擎的输出转给浏览器。
  *
- * 这个文件里**不允许出现任何文件系统改动**：删除、生成、改写全部由 `scripts/init.mjs` 完成。
+ * 这个文件里**不允许出现任何仓库内文件的改动**：删除、生成、改写全部由 `scripts/init.mjs` 完成。
  * 理由是「可复现 + 可审计」—— 界面上能做的事，命令行必须能做，而且必须是同一条代码路径。
  * 一旦接口自己动文件，就出现了第二条路径，从此「界面初始化」与「CLI 初始化」会慢慢分叉。
+ * （唯一的例外是它**自己**在系统临时目录里建的那个工作目录，见 cleanupTempDir / sweepTempDirs。）
  *
  * 另一条纪律：**客户端断开不杀引擎。** 初始化在删除阶段被打断会留下半删状态，
  * 比「用户看不到进度」严重得多。断开后引擎继续跑，进度由锁文件承载，
@@ -11,7 +12,7 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { H3Event } from 'h3';
@@ -24,6 +25,72 @@ const MAX_RUNTIME_MS = 30 * 60 * 1000;
 
 /** 心跳间隔。某些反向代理/IDE 端口转发在 30 秒静默后掐断连接，注释帧的成本可以忽略。 */
 const HEARTBEAT_MS = 15_000;
+
+/** 本模块在系统临时目录里建的工作目录前缀，必须与 sweepTempDirs 的匹配规则一致。 */
+const TEMP_PREFIX = 'nuxt-shuttle-init-';
+
+/**
+ * 过期工作目录的判定时长。失败的初始化**故意**保留目录：锁文件里记着 events.jsonl 的路径，
+ * 刷新后的进度页要靠它回看失败原因。但保留不等于永远保留 —— 一天前的失败日志没人再看，
+ * 留着只会让系统临时目录慢慢涨。24 小时给用户留足复查窗口。
+ */
+const TEMP_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** 单次清扫最多删几个目录：系统临时目录可能很大，不能为清理而阻塞首个请求。 */
+const TEMP_SWEEP_LIMIT = 20;
+
+/** 每个进程只扫一次。初始化不是高频操作，没必要每建一个目录就扫一遍。 */
+let sweptTempDirs = false;
+
+/**
+ * 成功收尾时删掉自己的工作目录。
+ *
+ * 为什么不无条件删：失败时锁文件指向这里的 events.jsonl，删了就等于把失败原因丢了 ——
+ * 而「刷新后还能看到卡在哪一步」正是 /status 存在的理由。成功时锁已被引擎删除，
+ * 没有人再会读这个文件，留着就是纯垃圾。
+ * 删除失败不回报：临时目录清不掉不影响初始化结果，报出来只会让用户以为踩到了 bug。
+ */
+async function cleanupTempDir(dir: string): Promise<void> {
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch {
+    // 目录被别的进程占着（Windows 上常见）就留给 sweepTempDirs 下次处理
+  }
+}
+
+/**
+ * 清扫一天前遗留的工作目录。
+ *
+ * 只认 TEMP_PREFIX 开头、且 mtime 超过 TEMP_TTL_MS 的目录：正在跑的初始化目录是新建的，
+ * mtime 一定很新，不会误删；用户自己放在临时目录里的东西不匹配前缀，完全不碰。
+ * 单次上限 TEMP_SWEEP_LIMIT 个，超出的留给下一次进程启动。
+ */
+async function sweepTempDirs(): Promise<void> {
+  if (sweptTempDirs) return;
+  sweptTempDirs = true;
+  const base = tmpdir();
+  let names: string[];
+  try {
+    names = await readdir(base);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - TEMP_TTL_MS;
+  let removed = 0;
+  for (const name of names) {
+    if (removed >= TEMP_SWEEP_LIMIT) return;
+    if (!name.startsWith(TEMP_PREFIX)) continue;
+    const dir = join(base, name);
+    try {
+      const info = await stat(dir);
+      if (!info.isDirectory() || info.mtimeMs > cutoff) continue;
+      await rm(dir, { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      // 正被别的进程使用 / 已消失：都不是错误，跳过
+    }
+  }
+}
 
 /**
  * 把字节流切成行。
@@ -56,7 +123,9 @@ export async function streamInit(event: H3Event, { selection }: { selection: Sel
   // 选择写进系统临时目录：仓库此刻正在被改写，不适合再往里放中间文件。
   // 事件日志（--log-file）放在同一个临时目录：引擎把 tee 的路径记进锁文件，
   // /api/wizard/status 就能从锁里找到它 —— 刷新后重进的进度页才看得到完整日志。
-  const dir = await mkdtemp(join(tmpdir(), 'nuxt-shuttle-init-'));
+  // 顺手清掉一天前的遗留目录（失败保留的那些），避免临时目录无限增长。
+  await sweepTempDirs();
+  const dir = await mkdtemp(join(tmpdir(), TEMP_PREFIX));
   const selectionFile = join(dir, 'selection.json');
   const logFile = join(dir, 'events.jsonl');
   await writeFile(selectionFile, JSON.stringify(selection, null, 2), 'utf8');
@@ -114,10 +183,6 @@ export async function streamInit(event: H3Event, { selection }: { selection: Sel
   child.stdout?.on('data', stdoutReader);
   child.stderr?.on('data', stderrReader);
 
-  child.on('error', (err) => {
-    send({ type: 'error', stage: 'spawn', message: `无法启动初始化引擎：${err.message}` });
-  });
-
   const heartbeat = setInterval(() => {
     if (res.writableEnded || res.destroyed) return;
     try {
@@ -136,15 +201,39 @@ export async function streamInit(event: H3Event, { selection }: { selection: Sel
     child.kill();
   }, MAX_RUNTIME_MS);
 
-  await new Promise<void>((resolveStream) => {
-    child.on('close', (code, signal) => {
-      clearInterval(heartbeat);
-      clearTimeout(timeout);
-      // 引擎可能在最后一行没有换行符，收尾时必须补一次
-      stdoutReader('\n');
-      send({ type: 'exit', code: code ?? -1, signal: signal ?? null });
-      if (!res.writableEnded) res.end();
-      resolveStream();
-    });
+  let finished = false;
+  let resolveStream: () => void = () => {};
+  const streamDone = new Promise<void>((resolve) => {
+    resolveStream = resolve;
   });
+
+  /**
+   * 收尾只允许发生一次。
+   *
+   * 'error'（引擎根本没起来）与 'close'（正常结束）都可能先到：spawn 失败时 Node 只保证
+   * 发 'error'，不保证后面还有 'close'。若只在 close 里收尾，那种情况下这条 SSE 会一直挂着，
+   * 前端永远等不到终态，用户看到的是「进度条停在那里」而不是「初始化没启动起来」。
+   */
+  const finish = (code: number, signal: string | null): void => {
+    if (finished) return;
+    finished = true;
+    clearInterval(heartbeat);
+    clearTimeout(timeout);
+    // 引擎可能在最后一行没有换行符，收尾时必须补一次
+    stdoutReader('\n');
+    send({ type: 'exit', code, signal });
+    if (!res.writableEnded) res.end();
+    // 成功时锁已被引擎删掉，没有人再读这份日志；失败时保留它给 /status 回看原因。
+    if (code === 0) void cleanupTempDir(dir);
+    resolveStream();
+  };
+
+  child.on('error', (err) => {
+    send({ type: 'error', stage: 'spawn', message: `无法启动初始化引擎：${err.message}` });
+    finish(-1, null);
+  });
+
+  child.on('close', (code, signal) => finish(code ?? -1, signal ?? null));
+
+  await streamDone;
 }

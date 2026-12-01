@@ -107,6 +107,8 @@ function stepClass(index: number): Record<string, boolean> {
   return {
     'is-active': index === props.stageIndex && props.status === 'running',
     'is-done': props.status === 'done' || (props.stageIndex > -1 && index < props.stageIndex),
+    // 失败时也要有一个落点：否则所有胶囊都是灰的，用户看不出「停在哪一步」。
+    'is-failed': index === props.stageIndex && props.status === 'failed',
   };
 }
 
@@ -139,12 +141,37 @@ const progressPercent = computed(() => {
   return Math.round((done / props.stages.length) * 100);
 });
 
-/** 进度条的无障碍文本：光有百分比，读屏用户不知道「剩下的是哪几步」。 */
+/** 停住的那一步：失败时要把它的名字写进文案，光有编号没人知道「apply 是什么」。 */
+const currentStage = computed(() => (props.stageIndex >= 0 ? props.stages[props.stageIndex] : undefined));
+
+/**
+ * 进度条的无障碍文本：光有百分比，读屏用户不知道「剩下的是哪几步」。
+ *
+ * 失败态必须改口说「失败」：进度条此时仍停在失败那一步的百分比上（例如 40%），
+ * 读屏念出「40%，第 3 / 5 步」会被理解成「还在跑、才走到 40%」——
+ * 而实际上进程已经退出了，用户会一直等下去。百分比在失败态是**误导信息**。
+ */
 const progressLabel = computed(() => {
   if (props.status === 'done') return `初始化已完成，${props.stages.length} 个阶段全部结束`;
+  if (props.status === 'failed') {
+    if (props.stageIndex < 0) return '初始化失败，尚未进入任何阶段';
+    const name = currentStage.value ? `（${currentStage.value.label}）` : '';
+    return `初始化失败：停在第 ${stageNumber.value} / ${props.stages.length} 步${name}`;
+  }
   if (props.stageIndex < 0) return '尚未进入任何阶段';
-  const stage = props.stages[props.stageIndex];
+  const stage = currentStage.value;
   return `第 ${stageNumber.value} / ${props.stages.length} 步${stage ? `：${stage.label}` : ''}`;
+});
+
+/** 「第几步」这一行的文案。终态与失败态的说法不同，摊在这里比在模板里套三元表达式清楚。 */
+const stepSummary = computed(() => {
+  if (!stageNumber.value) return '';
+  if (props.status === 'done') return `全部 ${props.stages.length} 步已完成`;
+  if (props.status === 'failed') {
+    const name = currentStage.value ? `：${currentStage.value.label}` : '';
+    return `第 ${stageNumber.value} / ${props.stages.length} 步失败${name}`;
+  }
+  return `第 ${stageNumber.value} / ${props.stages.length} 步`;
 });
 
 /**
@@ -326,6 +353,7 @@ onUnmounted(() => {
          value 取「已完成阶段数」，所以进入第一步时是 0%、全部结束才是 100%。 -->
     <progress
       class="steps__meter"
+      :class="{ 'is-failed': status === 'failed' }"
       :value="progressPercent"
       max="100"
       :aria-label="progressLabel"
@@ -333,9 +361,7 @@ onUnmounted(() => {
     <!-- 阶段序号与已运行时长合成一行：两者都是「一眼扫过」的量，
          拆成两段只会让进度区多占一行高度。 -->
     <p v-if="stageNumber || elapsedText" class="steps__elapsed">
-      <template v-if="stageNumber">
-        {{ status === 'done' ? `全部 ${stages.length} 步已完成` : `第 ${stageNumber} / ${stages.length} 步` }}
-      </template>
+      <template v-if="stageNumber">{{ stepSummary }}</template>
       <template v-if="stageNumber && elapsedText"> · </template>
       <template v-if="elapsedText">已运行 {{ elapsedText }}</template>
     </p>
