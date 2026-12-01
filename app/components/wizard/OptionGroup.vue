@@ -26,9 +26,19 @@ const props = defineProps<{
   modelValue: Selection;
   /** 本分组里被 block 规则禁掉的 value（只读：组件只判 has，不该有能力改它） */
   blocked: ReadonlySet<string>;
+  /**
+   * 候选中带「规则配置」入口的 value（如 lintTools 的三个工具）。
+   * 给了它，面板列表与「新增」弹窗的对应行右侧会出现 ⚙ 图标，点击即发 configure 事件；
+   * 弹窗本身由父组件渲染 —— 本组件只负责把入口画出来。
+   */
+  configurable?: string[];
 }>();
 
-const emit = defineEmits<{ 'update:modelValue': [Selection] }>();
+const emit = defineEmits<{
+  'update:modelValue': [Selection];
+  /** 请求打开某个 value 的规则配置弹窗（弹窗由父组件渲染） */
+  'configure': [value: string];
+}>();
 
 const current = computed(() => props.modelValue[props.group.key]);
 
@@ -134,6 +144,11 @@ function isSelected(value: string): boolean {
   return Array.isArray(selectedValue) ? selectedValue.includes(value) : selectedValue === value;
 }
 
+/** 该候选是否带「规则配置」入口（由父组件通过 configurable 声明） */
+function hasConfig(value: string): boolean {
+  return props.configurable?.includes(value) ?? false;
+}
+
 /**
  * 悬停提示：把「说明 + 会装什么 + 实验性原因」拼成一段。
  *
@@ -210,6 +225,16 @@ function hintFor(opt: OptionItem): string {
         >
           <span class="panel__item-label">{{ opt.label }}</span>
           <span v-if="opt.experimental" class="radio__flag">实验性</span>
+          <button
+            v-if="hasConfig(opt.value)"
+            type="button"
+            class="panel__config"
+            :aria-label="`配置 ${opt.label} 的规则`"
+            title="规则配置"
+            @click="emit('configure', opt.value)"
+          >
+            ⚙
+          </button>
           <button
             type="button"
             class="panel__remove"
@@ -291,6 +316,18 @@ function hintFor(opt: OptionItem): string {
             <span v-if="blocked.has(opt.value)" class="desc desc--warn">
               与当前其余选择冲突，不可选。
             </span>
+            <!-- 规则配置入口：.stop.prevent 两个都要 —— 少了 stop 事件会冒泡回 label，
+                 少了 prevent 浏览器会把点击转交给 checkbox，勾选状态被误改。 -->
+            <button
+              v-if="hasConfig(opt.value)"
+              type="button"
+              class="panel__config"
+              :aria-label="`配置 ${opt.label} 的规则`"
+              title="规则配置"
+              @click.stop.prevent="emit('configure', opt.value)"
+            >
+              ⚙ 规则配置
+            </button>
           </label>
 
           <!-- 过滤无结果要明说：静默的空白会被当成「这个分组没有候选」。 -->

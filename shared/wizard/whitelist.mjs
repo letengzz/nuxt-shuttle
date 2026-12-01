@@ -19,6 +19,7 @@ export const WIZARD_FILES = [
   'app/pages/setup/index.vue',
   'app/pages/setup/progress.vue',
   'app/components/wizard/OptionGroup.vue',
+  'app/components/wizard/LintToolsPanel.vue',
   'app/components/wizard/NuxtConfigPanel.vue',
   'app/components/wizard/ConflictHint.vue',
   'app/components/wizard/DependencyPreview.vue',

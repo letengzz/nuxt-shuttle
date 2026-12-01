@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 选择页：两栏 + 底部吸附区（左技术栈 / 右 Nuxt 配置 / 底「冲突提示 + 操作条」）。
+ * 选择页：三栏 + 底部吸附区（左技术栈 / 中 Nuxt 配置 / 右代码检查与处理 / 底「冲突提示 + 操作条」）。
  *
  * 六条刻意的设计：
  * ① 首次绘制一定是**骨架态**。令牌要从 window.__WIZARD__ 读、选择要从 localStorage 与
@@ -11,7 +11,7 @@
  * ③ 预览是**弹窗**而不是常驻面板：它是一次性核对，不是要一直盯着的配置；
  *    常驻会把右栏那些真正要反复调的控件挤下去。
  * ④ 页面上只留页首这一句说明。六个分组各自的说明（group.desc）不再渲染 ——
- *    它们与卡片标题讲的是同一件事，撤掉之后两栏才分得出「栏目 → 卡片」两层。
+ *    它们与卡片标题讲的是同一件事，撤掉之后三栏才分得出「栏目 → 卡片」两层。
  *    分组说明本身没丢：悬停候选项、打开「新增」弹窗都还能看到。
  * ⑤ 底部吸附区（冲突提示 + 操作条）**不随上方内容滚动**。用的不是 position:fixed ——
  *    那样得给页面预留一段只能靠估算的空白（操作条的文字一换行对不上，就会盖住卡片）；
@@ -26,6 +26,7 @@ import ConflictHint from '~/components/wizard/ConflictHint.vue';
 import DependencyPreview from '~/components/wizard/DependencyPreview.vue';
 import NuxtConfigPanel from '~/components/wizard/NuxtConfigPanel.vue';
 import OptionGroup from '~/components/wizard/OptionGroup.vue';
+import LintToolsPanel from '~/components/wizard/LintToolsPanel.vue';
 // 引导期样式随页面一起删除：在页面里 import，删页面时引用一起消失，不用去改 nuxt.config.ts
 import '~/assets/styles/wizard.css';
 
@@ -68,6 +69,9 @@ const orderedConflicts = computed(() => [
 
 const leftGroups = computed(() => state.schema?.groups.filter((group) => group.column === 'left') ?? []);
 const rightGroups = computed(() => state.schema?.groups.filter((group) => group.column === 'right') ?? []);
+/** 第三列：lintTools 工具卡（column=lint）与其规则组（column=lintRules，收进 ⚙ 弹窗，不在列里摊开）。 */
+const lintGroups = computed(() =>
+  state.schema?.groups.filter((group) => group.column === 'lint' || group.column === 'lintRules') ?? []);
 const loading = computed(() => !state.schema);
 
 const previewOpen = ref(false);
@@ -210,7 +214,7 @@ async function onInit(): Promise<void> {
 
 <template>
   <main class="wizard" :class="{ 'is-running': state.status === 'running' }">
-    <!-- 滚动区：页首与两栏都在这一层里。页面本身不滚 —— 滚动收到这里，
+    <!-- 滚动区：页首与三栏都在这一层里。页面本身不滚 —— 滚动收到这里，
          吸附区才可能真的钉在视口下方（见文件头 ⑤）。 -->
     <div class="wizard__body">
       <header class="wizard__head">
@@ -253,6 +257,19 @@ async function onInit(): Promise<void> {
         <div class="wizard__col">
           <NuxtConfigPanel
             :groups="rightGroups"
+            :model-value="state.selection"
+            :blocked-for="blockedFor"
+            @update:model-value="onUpdate"
+          />
+        </div>
+
+        <!-- 第三列：代码检查与处理。工具开关在 lintTools 卡上（含「新增」弹窗），
+             每个工具的规则收进行右侧 ⚙ 图标点开的二级弹窗 —— 生效关系写在各规则组的
+             desc 里，Prettier 与 ESLint 格式规则的重叠由 info 级冲突提示兜底。 -->
+        <div class="wizard__col">
+          <h2>代码检查与处理</h2>
+          <LintToolsPanel
+            :groups="lintGroups"
             :model-value="state.selection"
             :blocked-for="blockedFor"
             @update:model-value="onUpdate"

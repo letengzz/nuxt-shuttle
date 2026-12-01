@@ -15,6 +15,8 @@ export default {
     {{stylelintExtends}}
   ],
   rules: {
+    // 缩进：取值来自引导页「Stylelint · 缩进」规则卡
+    {{stylelintIndentRule}}
     // 令牌层（tokens.{{styleLang}}）故意用空行把变量分组，这条规则会与它冲突
     'custom-property-empty-line-before': null,
     // Vue 的 :deep() / :slotted() 会被默认规则误判为未知伪类

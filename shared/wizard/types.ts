@@ -7,13 +7,13 @@
  * 需要客户端与服务端都能用的运行时逻辑，一律放 `shared/`。
  */
 
-export type Column = 'left' | 'right';
+export type Column = 'left' | 'right' | 'lint' | 'lintRules';
 export type RuleLevel = 'block' | 'warn' | 'info';
 /**
  * 分组的呈现形态。引擎不解释它的样式，只保证取值合法 —— 具体长什么样由前端决定。
  *
  * `radios`：横向单选按钮组（左右两栏的单选组都用它，候选左右相邻、差别一眼可比）
- * `checks`：复选行（模块、工程开关；多选，每项带一行说明，保持纵向）
+ * `checks`：复选行（模块、代码检查与格式化；多选，每项带一行说明，保持纵向）
  *
  * 只保留这两种是有意的：早先还有 `cards`（带标题与说明的纵向卡片）与 `select`（下拉），
  * 前者在横向排布下与 `radios` 重复，后者只有两个取值、不如直接摊开成单选按钮。
@@ -69,6 +69,12 @@ export interface OptionGroup {
   default: string | string[];
   desc?: string;
   options: OptionItem[];
+  /**
+   * 规则组的归属工具（仅 lintRules 列的分组有值）。
+   * 引导页据此把规则组收进所属工具的「规则配置」弹窗，而不是在列里摊开成卡片。
+   * 引擎不读这个字段 —— 它只影响前端把分组渲染在哪里。
+   */
+  tool?: string;
 }
 
 export interface Rule {

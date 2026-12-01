@@ -56,6 +56,7 @@ import {
   FILE_SECTION_KEYS,
   assertRenderableTemplate,
   blankSections,
+  buildTemplateVars,
   countMarker,
   detectEol,
   markerBegin,
@@ -1002,6 +1003,31 @@ function simulateInstalled(dir) {
     // ④ 请求体上限：两条 POST 共用同一个读取函数，且不许自己 readBody。
     assert(/MAX_SELECTION_BODY_BYTES = 64 \* 1024/.test(bodyGuard), '请求体上限应为 64 KB（与导入文件一致）');
     assert(/content-length/.test(bodyGuard) && /statusCode: 413/.test(bodyGuard), '要先按 content-length 拦 413');
+
+    // 把 body.ts 里**真实的兜底判定表达式**抠出来动态执行，而不是复制一份实现来测。
+    // 多字节样本：UTF-16 码元数低于 64 KB、UTF-8 字节数高于 64 KB —— 用 .length 会漏判，
+    // 用 Buffer.byteLength 才会拦住。这正是「字节口径」修复要守住的那条边界。
+    const sizeCheck = /const serialized = JSON\.stringify\(body\.selection\);\s*\n\s*if \((Buffer\.byteLength\(serialized, 'utf8'\) > MAX_SELECTION_BODY_BYTES)\) \{/.exec(bodyGuard);
+    assert(sizeCheck, 'body.ts 的分块兜底必须按 Buffer.byteLength 的字节数比较（结构变了请同步本断言）');
+    assert(!/JSON\.stringify\(body\.selection\)\.length/.test(bodyGuard), '不许退回按 UTF-16 码元计数的 .length');
+    // eslint-disable-next-line no-new-func
+    const compileSizeCheck = (expr) => new Function(
+      'body', 'MAX_SELECTION_BODY_BYTES',
+      `const serialized = JSON.stringify(body.selection); return ${expr};`,
+    );
+    const isTooBig = compileSizeCheck(sizeCheck[1]);
+    const max = 64 * 1024;
+    const asciiBody = { selection: { note: 'x'.repeat(100) } };
+    eq(isTooBig(asciiBody, max), false, 'ASCII 小体量不该判超限');
+    const multiByteBody = { selection: { note: '中'.repeat(30000) } };
+    const multiByteSerialized = JSON.stringify(multiByteBody.selection);
+    assert(multiByteSerialized.length < max, '样本前提：码元数应低于上限');
+    assert(Buffer.byteLength(multiByteSerialized, 'utf8') > max, '样本前提：字节数应高于上限');
+    eq(isTooBig(multiByteBody, max), true, '多字节内容必须按字节数判超限');
+    // 变异：把字节口径换回码元口径，上面那条必须变红 —— 否则这条断言是装饰。
+    const mutated = compileSizeCheck(sizeCheck[1].replace("Buffer.byteLength(serialized, 'utf8')", 'serialized.length'));
+    eq(mutated(multiByteBody, max), false, '变异：退回码元口径后多字节超限应漏判（证明断言真的在比字节）');
+
     for (const [file, name] of [
       ['server/api/wizard/plan.post.ts', '/plan'],
       ['server/api/wizard/init.post.ts', '/init'],
@@ -1046,6 +1072,45 @@ function simulateInstalled(dir) {
       hasAll(ctx.plan.devDeps, (item.devDeps ?? []).filter((d) => !(item.deps ?? []).includes(d)), `ui=${item.value} 的 devDeps`);
       hasAll(ctx.plan.modules, item.modules ?? [], `ui=${item.value} 的 modules`);
     }
+  });
+
+  g.check('B1b 测试栈自足：选 test 而不选 Pinia 时，示例测试引用的 store 与依赖也必须生成', async () => {
+    // test/app.spec.ts 显式 `import { useAppStore } from '../app/stores/app'` 且 `from 'pinia'`。
+    // 这两样过去都由 modules/pinia 提供 —— 只勾测试栈时 pnpm test 直接 import 失败。
+    // 修复方式：测试栈自带 pinia 依赖与 store 骨架文件（与 Pinia 模块同选时 plan 会去重）。
+    const spec = readFileSync(join(TEMPLATE_ROOT, 'server/utils/wizard/options.json'), 'utf8');
+    const testOption = JSON.parse(spec).groups
+      .flatMap((grp) => grp.options)
+      .find((opt) => opt.value === 'test');
+    assert(testOption, 'options.json 里找不到 test 选项');
+    hasAll(testOption.files, ['test/app.spec.ts', 'app/stores/app.ts'], '测试栈必须同时生成 spec 与示例 store');
+    includes(testOption.deps, 'pinia', '测试栈必须自带 pinia 依赖（spec 直接从 pinia import）');
+
+    // 动态执行真实 plan：engineering 只选 test、modules 不选 pinia，产物仍要含 store 与 pinia。
+    const ctx = ctxOf({ engineering: ['test'], modules: [] });
+    hasAll(ctx.plan.generatedFiles, ['test/app.spec.ts', 'app/stores/app.ts'], 'test-only 计划应生成 store 文件');
+    includes(ctx.plan.deps, 'pinia', 'test-only 计划应安装 pinia');
+    // 去重对照：同时选 test 与 pinia，两条来源的 pinia / store 都只应出现一次。
+    const both = ctxOf({ engineering: ['test'], modules: ['pinia'] });
+    eq(both.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 不应装两次');
+    eq(both.plan.generatedFiles.filter((f) => f === 'app/stores/app.ts').length, 1, 'store 不应生成两次');
+
+    // 变异：把测试栈的 store 文件去掉，test-only 计划里就不该再有它 —— 证明断言真的在比这一项。
+    // 用变异后的 options 重算真实 plan（不是复制一份聚合逻辑）：pinia 未选，store 只可能来自测试栈。
+    const mutatedOptions = {
+      ...OPTIONS,
+      groups: OPTIONS.groups.map((grp) => ({
+        ...grp,
+        options: grp.options.map((opt) => (opt.value === 'test'
+          ? { ...opt, files: opt.files.filter((f) => f !== 'app/stores/app.ts') }
+          : opt)),
+      })),
+    };
+    const mutatedCtx = buildPlan(mutatedOptions, {
+      selection: { engineering: ['test'], modules: [] },
+      lockfile: ctx.plan.lockfile,
+    });
+    assert(!mutatedCtx.generatedFiles.includes('app/stores/app.ts'), '变异：测试栈移除 store 后，test-only 计划不该再生成它');
   });
 
   g.check('B2 每个预处理器的生成文件与样式入口', async () => {
@@ -1097,27 +1162,94 @@ function simulateInstalled(dir) {
     const a = ctxOf({ modules: ['seo', 'pinia', 'icon'] });
     const b = ctxOf({ modules: ['icon', 'seo', 'pinia'] });
     eq(a.plan.modules, b.plan.modules, '输入顺序不同但模块数组相同');
-    // 模块数组是**跨组合并**的：`modules` 组之外，engineering 组也会带模块
-    // （默认开启的 eslint → @nuxt/eslint）。所以这里的期望值必须把两组都算进来。
-    const fromEngineering = BY_KEY.get('engineering').options
-      .filter((o) => (DEFAULTS.engineering ?? []).includes(o.value))
-      .flatMap((o) => o.modules ?? []);
-    eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromEngineering], '模块数组');
+    // 模块数组是**跨组合并**的：`modules` 组之外，engineering 与 lintTools 组
+    // 里声明了 modules 的选项也会带进来。所以这里的期望值必须把三组都算进来。
+    const groupsWithModules = ['engineering', 'lintTools'];
+    const fromOtherGroups = groupsWithModules.flatMap((key) =>
+      BY_KEY.get(key).options
+        .filter((o) => (DEFAULTS[key] ?? []).includes(o.value))
+        .flatMap((o) => o.modules ?? []),
+    );
+    eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromOtherGroups], '模块数组');
     // 依赖去重排序：pinia 与 @pinia/nuxt 都由 pinia 选项提供，不能重复
     eq(a.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 只出现一次');
     assert(order.length === 6, 'modules 组应有 6 个候选');
   });
 
-  g.check('B7 工程开关决定生成的脚本', async () => {
-    const withAll = ctxOf({ engineering: ['eslint', 'test', 'ts-strict'], preprocessor: 'sass' });
+  g.check('B7 工程开关与代码检查工具决定生成的脚本', async () => {
+    const withAll = ctxOf({
+      engineering: ['test', 'ts-strict'],
+      lintTools: ['eslint', 'prettier', 'stylelint'],
+      preprocessor: 'sass',
+    });
     const scripts = withAll.sections['package.json'].SCRIPTS;
-    for (const needle of ['"lint"', '"lint:fix"', '"lint:style"', '"test"', '"test:watch"', '"typecheck"']) {
-      includes(scripts, needle, '工程开关全开的脚本');
+    for (const needle of [
+      '"lint"',
+      '"lint:fix"',
+      '"format"',
+      '"format:check"',
+      '"lint:style"',
+      '"test"',
+      '"test:watch"',
+      '"typecheck"',
+    ]) {
+      includes(scripts, needle, '代码检查工具与工程开关全开的脚本');
     }
-    const minimal = ctxOf({ engineering: [], preprocessor: 'stylus' });
+    const minimal = ctxOf({ engineering: [], lintTools: [], preprocessor: 'stylus' });
     eq(minimal.sections['package.json'].SCRIPTS, '', '什么都不选时不该有脚本');
     // Stylus 故意不给 lint:style —— Stylelint 对它支持有限，生成了就是一堆误报
-    includes(ctxOf({ engineering: [], preprocessor: 'stylus' }).sections['package.json'].SCRIPTS, '', 'Stylus 无样式检查');
+    includes(ctxOf({ engineering: [], lintTools: [], preprocessor: 'stylus' }).sections['package.json'].SCRIPTS, '', 'Stylus 无样式检查');
+    // 未选预处理器但单独开启 Stylelint：只查 .css，也要给脚本
+    includes(
+      ctxOf({ lintTools: ['stylelint'], preprocessor: 'none' }).sections['package.json'].SCRIPTS,
+      '"lint:style": "stylelint \\"**/*.css\\""',
+      '纯 CSS 的 lint:style',
+    );
+    // Prettier 关闭时由 ESLint 的格式规则接管：规则卡的取值必须进 buildTemplateVars，
+    // 且真实模板渲染后不含 prettier —— import 行与 withNuxt 实参都由占位符收敛。
+    const noPrettierVars = buildTemplateVars(
+      normalizeSelection(OPTIONS, { lintTools: ['eslint'], eslintIndent: '4', eslintQuotes: 'double', eslintSemi: 'false' }),
+      { lockfile: 'pnpm' },
+    );
+    includes(noPrettierVars.eslintStyleRules, "'indent': ['error', 4", 'ESLint 缩进规则取自规则卡');
+    includes(noPrettierVars.eslintStyleRules, "'quotes': ['error', 'double'", 'ESLint 引号规则');
+    includes(noPrettierVars.eslintStyleRules, "'semi': ['error', 'never'", 'ESLint 分号规则');
+    eq(noPrettierVars.eslintPrettierImport, '', '未开启 Prettier 时不应 import eslint-config-prettier');
+    const eslintTemplate = readFileSync(
+      new URL('./templates/generated/eslint.config.mjs', import.meta.url),
+      'utf8',
+    );
+    const renderedEslint = renderTemplate(eslintTemplate, noPrettierVars);
+    eq(renderedEslint.missing, [], 'eslint 模板占位符全部有声明');
+    // 注释里可以提到 Prettier（解释分工），但 import 与 withNuxt 实参必须真的消失
+    assert(!renderedEslint.text.includes("from 'eslint-config-prettier'"), '未开启 Prettier 时不应 import eslint-config-prettier');
+    assert(!/^  prettier,$/m.test(renderedEslint.text), '未开启 Prettier 时 withNuxt 不应接收 prettier 实参');
+    assert(!renderedEslint.text.includes('{{'), 'eslint.config.mjs 渲染后不应残留占位符');
+    // 反向：开启 Prettier 时格式规则块为空、import 与实参出现
+    const withPrettierVars = buildTemplateVars(
+      normalizeSelection(OPTIONS, { lintTools: ['eslint', 'prettier'] }),
+      { lockfile: 'pnpm' },
+    );
+    eq(withPrettierVars.eslintStyleRules, '', '开启 Prettier 时 ESLint 不再管格式');
+    includes(withPrettierVars.eslintPrettierImport, "import prettier from 'eslint-config-prettier'", '开启 Prettier 时的 import');
+    includes(withPrettierVars.eslintPrettierArg, 'prettier,', '开启 Prettier 时的 withNuxt 实参');
+    // Prettier 规则卡 → .prettierrc.json 的 JSON 字面量
+    const prettierVars = buildTemplateVars(
+      normalizeSelection(OPTIONS, { lintTools: ['prettier'], prettierIndent: 'tab', prettierQuotes: 'double', prettierSemi: 'false', prettierPrintWidth: '120' }),
+      { lockfile: 'pnpm' },
+    );
+    eq(prettierVars.prettierUseTabs, 'true', 'Tab 缩进 → useTabs');
+    eq(prettierVars.prettierTabWidth, '2', 'Tab 缩进时 tabWidth 只作展示宽度');
+    eq(prettierVars.prettierSingleQuote, 'false', '双引号');
+    eq(prettierVars.prettierSemi, 'false', '不加分号');
+    eq(prettierVars.prettierPrintWidth, '120', '行宽');
+    const prettierTemplate = readFileSync(
+      new URL('./templates/generated/.prettierrc.json', import.meta.url),
+      'utf8',
+    );
+    const renderedPrettier = renderTemplate(prettierTemplate, prettierVars);
+    eq(renderedPrettier.missing, [], 'prettier 模板占位符全部有声明');
+    JSON.parse(renderedPrettier.text); // 替换结果必须是合法 JSON
   });
 
   g.check('B8 删除清单 = 引导器白名单 ∪ 过期生成文件，逐条枚举', async () => {
@@ -1295,7 +1427,7 @@ function simulateInstalled(dir) {
 
   g.check('C4 产物里的区间缩进与 marker 行对齐（package.json 是 4 格）', async () => {
     const dir = freshRepo('c4');
-    await initRepo(dir, { engineering: ['eslint', 'test'] });
+    await initRepo(dir, { lintTools: ['eslint', 'prettier'], engineering: ['test'] });
     const text = readText(dir, 'package.json');
     const b = markerBegin('package.json', 'SCRIPTS');
     const e = markerEnd('package.json', 'SCRIPTS');
@@ -1840,8 +1972,8 @@ function simulateInstalled(dir) {
     return raw;
   }
 
-  g.check('R1 12 条规则全部可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 12, '规则总数');
+  g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
+    eq(OPTIONS.rules.length, 13, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));

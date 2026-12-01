@@ -1,9 +1,10 @@
 {
-  "semi": true,
-  "singleQuote": true,
+  "semi": {{prettierSemi}},
+  "singleQuote": {{prettierSingleQuote}},
   "trailingComma": "all",
-  "printWidth": 100,
-  "tabWidth": 2,
+  "printWidth": {{prettierPrintWidth}},
+  "tabWidth": {{prettierTabWidth}},
+  "useTabs": {{prettierUseTabs}},
   "arrowParens": "always",
   "endOfLine": "lf",
   "overrides": [

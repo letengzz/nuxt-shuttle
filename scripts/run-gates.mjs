@@ -108,7 +108,7 @@ export function parseCommand(cmd) {
  * 文档一致性
  * ------------------------------------------------------------------ */
 
-/** 递归收集 .md 文件 —— 只读，且只在本仓库之外的文档目录里读 */
+/** 递归收集 .md 文件 —— 只读；目录默认在本仓库内（docs/），也可用环境变量指到仓库外 */
 function collectMarkdown(dir, out = []) {
   for (const entry of readdirSync(dir)) {
     const abs = join(dir, entry);
@@ -124,8 +124,8 @@ function collectMarkdown(dir, out = []) {
  * @returns {object[]} 每条的结论
  */
 export function checkDocs(root, config) {
-  // 设计文档可能不在本仓库里（本模板的文档就放在隔壁的 docs-website 仓库），
-  // 所以留一个环境变量出口：换机器、CI 或克隆到别处时，用它指过去。
+  // 默认读本仓库的 docs/（随仓库一起版本化，--check 在哪台机器都能跑）。
+  // 设计文档若放在别的仓库，用环境变量指过去：换机器、CI 或克隆到别处时不必改 gates.json。
   // 绝对路径直接生效（resolve 对绝对路径会忽略 root）。
   const configured = process.env.NUXT_SHUTTLE_DOCS_DIR ?? config.docsDir;
   const docsPath = configured ? resolve(root, configured) : null;

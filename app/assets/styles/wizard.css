@@ -32,7 +32,7 @@
   height: 100dvh;
 }
 
-/* 滚动区：页首与两栏。轨道滚动条落在这一层，宽度也由它决定。
+/* 滚动区：页首与三栏。轨道滚动条落在这一层，宽度也由它决定。
    min-height: 0 是 flex 子项能滚的前提 —— 默认的 min-height:auto 会让它被内容撑破，
    整页跟着滚起来，吸附区就又被推下去了（这一步漏掉的话，「固定」是静默失效的）。 */
 .wizard__body {
@@ -40,9 +40,9 @@
   min-height: 0;
   overflow: hidden auto;
   display: grid;
-  /* 两侧接近等分：单选按钮组改成横向之后，左右都在「一行里数候选」，
-     宽度需求不再有量级差；左栏略多留一点（1.15 : 1）是因为 UI 框架那组有 5 个候选。 */
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  /* 三栏：技术栈 / Nuxt 配置 / 代码检查与处理。三列各自按内容分配比例，
+     第三列的规则卡都是单选行，与右栏的宽度需求接近。 */
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--sp-6);
   align-items: start;
   padding: var(--sp-8) var(--sp-4);
@@ -56,7 +56,7 @@
   flex: none;
   display: grid;
   gap: var(--sp-3);
-  /* 冲突多时给它自己滚，而不是把上面的两栏挤没 */
+  /* 冲突多时给它自己滚，而不是把上面的三栏挤没 */
   max-height: 45dvh;
   overflow-y: auto;
   padding: 0 var(--sp-4) var(--sp-6);
@@ -88,9 +88,9 @@
   font-size: var(--text-sm);
 }
 
-/* 两栏的纵向节奏。左栏的容器是 .wizard__col，右栏是 NuxtConfigPanel 里的 .wizard__stack ——
+/* 三栏的纵向节奏。左栏的容器是 .wizard__col，右栏是 NuxtConfigPanel 里的 .wizard__stack ——
    **分组之间的间距只由这两处的 gap 决定**。别在 .group 上再挂 margin-top：
-   那样左栏会「gap + margin」叠成两份，右栏只有一份，两栏间距对不上。 */
+   那样左栏会「gap + margin」叠成两份，右栏只有一份，栏间间距对不上。 */
 .wizard__col,
 .wizard__stack {
   display: flex;
@@ -145,6 +145,49 @@
   pointer-events: none;
 }
 
+/* 规则配置入口（面板列表与「新增」弹窗里的 ⚙）：
+   幽灵按钮 —— 只在 hover / focus 时显形，不与「移除」抢视觉权重。 */
+.panel__config {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 8px;
+  border: none;
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.panel__config:hover,
+.panel__config:focus-visible {
+  color: var(--brand-600, var(--brand-500));
+  background: var(--bg-subtle);
+}
+
+/* 「新增」弹窗里 ⚙ 是整行里的一个块级入口（.pick 是两列 grid，让它独占一行） */
+.modal .panel__config {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+/* 规则配置弹窗：规则卡之间的纵向节奏（复用模态与卡片语言） */
+.modal--config .modal__panel {
+  max-width: 560px;
+}
+
+.modal--config .modal__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.config-note {
+  margin: var(--sp-2) 0 0;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+
 /* 骨架/错误态下「重新加载候选清单」按钮的容器：居中，与骨架块留一口气 */
 .wizard__retry {
   display: flex;
@@ -152,7 +195,15 @@
   margin-top: var(--sp-3);
 }
 
-/* 窄屏：两栏收成单栏。
+/* 中窄屏：三栏收成两栏。第三列顺延到下一行，与第一列并排 ——
+   规则卡的宽度需求不大，不会被硬挤成细缝。 */
+@media (max-width: 1180px) and (min-width: 861px) {
+  .wizard__body {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  }
+}
+
+/* 窄屏：三栏收成单栏。
    注意判据必须落在 .wizard__body 上 —— 栅格声明在它那里；.wizard 本身是
    flex 外壳（此前的断点误写在 .wizard 上，等于什么都没改，两栏在手机上
    被硬挤成两条细缝）。 */

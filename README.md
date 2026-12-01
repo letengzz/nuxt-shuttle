@@ -74,8 +74,9 @@ nuxt-shuttle/
 │  ├─ matrix.mjs                     # 全矩阵 dry-run
 │  ├─ gates.json / run-gates.mjs     # 门禁清单与运行器
 │  └─ templates/                     # 初始化后要落盘的基线文件模板
-├─ nuxt.config.ts                    # 含 4 个 marker 区间
-└─ package.json                      # 含 1 个 marker 区间（scripts）
+├─ nuxt.config.ts                    # 含 8 个 marker 区间
+├─ package.json                      # 含 1 个 marker 区间（scripts）
+└─ pnpm-workspace.yaml               # 含 1 个 marker 区间（ALLOW_BUILDS）
 ```
 
 四个「区」决定引擎的删除边界：
@@ -93,8 +94,8 @@ nuxt-shuttle/
 | --- | --- | --- | --- |
 | 1 | `plan` | 变更计划（内存对象，不落盘） | ❌ 校验失败即退出，**不写任何文件** |
 | 2 | `snapshot` | `.init-backup/<timestamp>/` 完整副本 + `manifest.json` | ❌ 快照不完整即退出 |
-| 3 | `apply` | 引导器已删除、配置 marker 已改写、`template.config.json` + 锁文件已写 | ⚠️ 累积失败，最后统一报告 |
-| 4 | `install` | `package.json` 依赖已更新、`node_modules` 已装、lockfile 已收敛 | ⚠️ 失败保留锁与快照 |
+| 3 | `install` | `package.json` 依赖已更新、`node_modules` 已装、lockfile 已收敛 | ⚠️ 失败保留锁与快照 |
+| 4 | `apply` | 引导器已删除、配置 marker 已改写、`template.config.json` + 锁文件已写 | ⚠️ 累积失败，最后统一报告 |
 | 5 | `verify` | 12 项断言结果 + 人类可读报告 | ⚠️ 不自动回滚，由你决定 |
 
 ### marker 区间
@@ -196,7 +197,7 @@ node scripts/run-gates.mjs
 
 ## 环境要求
 
-- Node.js **>= 22.12**（Nuxt 4.5 要求）
+- Node.js **>= 22.12**（Nuxt 4.6 要求）
 - pnpm **11.x**（或 npm；包管理器是选择项之一）
 
 > pnpm 11 起不再读取 `package.json` 的 `pnpm` 字段，`allowBuilds` 等配置写在

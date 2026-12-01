@@ -15,9 +15,9 @@
     "  requires    前置条件。不满足时记 BLOCKED（= 没跑成），而不是 FAIL（= 跑错了）——",
     "              把「依赖没装」当成「代码写错」，会让人去改本来正确的代码。",
     "              可用值：node_modules / template.config.json / script:<名字>",
-    "  docsDir     文档目录（相对本仓库；也可用环境变量 NUXT_SHUTTLE_DOCS_DIR 覆盖为绝对路径），供 --check 使用；不存在时 --check 记 BLOCKED"
+    "  docsDir     文档目录，默认是本仓库的 docs/（随仓库版本化，逐字登记七条门禁命令）；设计文档在别的仓库时可用环境变量 NUXT_SHUTTLE_DOCS_DIR 覆盖为绝对路径，供 --check 使用；不存在时 --check 记 BLOCKED"
   ],
-  "docsDir": "../../docs-website/project/Base/NuxtTemplate",
+  "docsDir": "docs",
   "gates": [
     {
       "id": "matrix",

@@ -136,16 +136,24 @@ export function renderNuxtSections(options, selection, plan) {
  */
 export function renderPackageScripts(selection) {
   const values = new Set(Array.isArray(selection.engineering) ? selection.engineering : []);
+  const lint = new Set(Array.isArray(selection.lintTools) ? selection.lintTools : []);
   const lines = [];
 
-  if (values.has('eslint')) {
+  if (lint.has('eslint')) {
     lines.push('"lint": "eslint .",');
     lines.push('"lint:fix": "eslint . --fix",');
   }
-  // Stylelint 只对 Sass / Less 生效：它对 Stylus 的支持有限，选了也不给脚本，
-  // 免得生成一个「跑起来一堆误报」的命令。
-  if (selection.preprocessor === 'sass' || selection.preprocessor === 'less') {
-    lines.push(`"lint:style": "stylelint \\"**/*.{css,${selection.preprocessor}}\\"",`);
+  if (lint.has('prettier')) {
+    lines.push('"format": "prettier --write .",');
+    lines.push('"format:check": "prettier --check .",');
+  }
+  // Stylelint 有两条来路：预处理器（Sass / Less）自带，或第三列的独立开关。
+  // 它对 Stylus 的支持有限，选了也不给脚本，免得生成一个「跑起来一堆误报」的命令。
+  const pre = selection.preprocessor;
+  const stylelintOn = lint.has('stylelint') || pre === 'sass' || pre === 'less';
+  if (stylelintOn) {
+    const glob = pre === 'sass' || pre === 'less' ? `**/*.{css,${pre}}` : '**/*.css';
+    lines.push(`"lint:style": "stylelint \\"${glob}\\"",`);
   }
   if (values.has('test')) {
     lines.push('"test": "vitest run",');
@@ -446,6 +454,20 @@ export function buildTemplateVars(selection, plan) {
       : null;
   const isNpm = plan.lockfile === 'npm';
 
+  /* 代码检查与格式化：规则值来自第三列的单选组，全部有默认值（normalizeSelection 补齐）。
+   * 这些变量只被 eslint.config.mjs / .prettierrc.json / stylelint.config.mjs 三个模板消费，
+   * 未开启对应工具时模板不会生成，变量闲置不报错 —— 占位符校验只查「声明了没有」。 */
+  const lint = new Set(Array.isArray(selection.lintTools) ? selection.lintTools : []);
+  const prettierOn = lint.has('prettier');
+
+  // ESLint 的缩进：'2' | '4' | 'tab'。核心 indent 规则里 Tab 写成 'tab'，数字直接用。
+  const eslintIndent = selection.eslintIndent ?? '2';
+  const eslintIndentValue = eslintIndent === 'tab' ? "'tab'" : Number(eslintIndent);
+  // Prettier：缩进组的三态同时决定 useTabs 与 tabWidth。
+  const prettierIndent = selection.prettierIndent ?? '2';
+  const prettierTabWidth = prettierIndent === 'tab' ? '2' : prettierIndent;
+  const stylelintIndent = selection.stylelintIndent ?? '2';
+
   return {
     manager: plan.lockfile,
     nodeMajor: String(process.versions.node.split('.')[0]),
@@ -454,6 +476,26 @@ export function buildTemplateVars(selection, plan) {
     styleLang: preprocessor === 'none' ? 'css' : String(preprocessor),
     /** 逗号分隔时带引号的形态，可直接插进 JS 数组字面量；未选预处理器时为空 */
     stylelintExtends: stylelintExtends ? `'${stylelintExtends}',` : '',
+    /** Stylelint 的 indentation 规则行（含尾逗号），插进 rules 对象 */
+    stylelintIndentRule: stylelintIndent === 'tab' ? "indentation: 'tab'," : `indentation: ${stylelintIndent},`,
+    /** eslint.config.mjs：开启 Prettier 时才有这行 import（包在 prettier 选项的 devDeps 里） */
+    eslintPrettierImport: prettierOn ? "import prettier from 'eslint-config-prettier';" : '',
+    /** eslint.config.mjs：withNuxt() 的第一个实参。Prettier 关闭时不传 —— 传了会把缩进/引号/分号规则一起关掉 */
+    eslintPrettierArg: prettierOn ? '  prettier,' : '',
+    /** eslint.config.mjs：Prettier 关闭时才由 ESLint 管格式（开启后这块留空，避免写一组永远被关掉的规则） */
+    eslintStyleRules: prettierOn
+      ? ''
+      : [
+          `      'indent': ['error', ${eslintIndentValue}, { SwitchCase: 1 }],`,
+          `      'quotes': ['error', '${selection.eslintQuotes ?? 'single'}', { avoidEscape: true }],`,
+          `      'semi': ['error', '${(selection.eslintSemi ?? 'true') === 'true' ? 'always' : 'never'}'],`,
+        ].join('\n'),
+    /** .prettierrc.json：JSON 字面量（布尔与数字不带引号） */
+    prettierSemi: (selection.prettierSemi ?? 'true') === 'true' ? 'true' : 'false',
+    prettierSingleQuote: (selection.prettierQuotes ?? 'single') === 'single' ? 'true' : 'false',
+    prettierPrintWidth: String(selection.prettierPrintWidth ?? '100'),
+    prettierTabWidth: prettierTabWidth,
+    prettierUseTabs: prettierIndent === 'tab' ? 'true' : 'false',
     /** Dockerfile 用：要一起拷进镜像的锁定文件 */
     copyLockfile: isNpm ? 'package-lock.json' : 'pnpm-lock.yaml',
     /** Dockerfile 用：要一起拷进镜像的配置文件（顺序无关） */

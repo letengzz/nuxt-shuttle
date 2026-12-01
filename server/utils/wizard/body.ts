@@ -8,8 +8,13 @@
  *
  * 只做三件事，且都在落盘之前：
  *   ① content-length 超限直接 413，不读 body；
- *   ② 分块传输没有 content-length，解析后按序列化长度再兜一次；
+ *   ② 分块传输没有 content-length，解析后按序列化后的**字节数**再兜一次；
  *   ③ 缺 selection 字段给 400（`{}` 合法 —— 全部取默认值，与缺字段是两回事）。
+ *
+ * ②必须用字节口径：JS 字符串的 `.length` 数的是 UTF-16 码元，一个中文/emoji
+ * 只算 1~2 个码元却是 3~4 个字节。用 `.length` 比对 64 KB 上限，等于允许
+ * 多字节内容偷偷塞进近三倍的体积 —— 这个上限本就是为了拦「大 body 顶住 dev 服务」，
+ * 按码元算就把拦不住的那部分放过去了。content-length 一栏本来就是字节，两处口径必须一致。
  *
  * 校验「选得对不对」不在这里：那是 shared/wizard/plan.mjs 的事，两个接口都调它。
  */
@@ -35,7 +40,9 @@ export async function readSelectionBody(event: H3Event): Promise<Selection> {
   }
 
   // 分块传输（无 content-length）走这条兜底。序列化一次的成本远小于「放任大对象通过」。
-  if (JSON.stringify(body.selection).length > MAX_SELECTION_BODY_BYTES) {
+  // 用 Buffer.byteLength 而不是字符串 .length：后者按 UTF-16 码元计，多字节字符会低估体积。
+  const serialized = JSON.stringify(body.selection);
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_SELECTION_BODY_BYTES) {
     throw createError({
       statusCode: 413,
       statusMessage: 'Payload Too Large',
