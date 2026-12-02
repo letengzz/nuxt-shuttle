@@ -478,6 +478,13 @@ function checkLock(ctx) {
  *   ② 落盘 —— `node_modules/<pkg>/package.json` 存在。
  * 只查声明会漏掉「pnpm 写了 package.json 但装到一半失败」，只查落盘会漏掉
  * 「装的是旧版本、与本次选择无关」。
+ *
+ * 第三种状态：**初始化时就按约定没装**（`--skip-install`）。引擎的阶段 5 会把
+ * `skipInstall` 传下来，但用户之后单独再跑一次 `node scripts/verify.mjs` 时没有这个开关，
+ * 于是第 11 项会把「按约定没装」判成失败 —— 每次端到端验证都要人肉解释这条红，
+ * 久了就没人再看这一项。判据用小票里的独立事实：`installed === false` 表示安装阶段
+ * 本就跳过，此刻缺依赖是预期状态 → 跳过；但**跳过不等于不验**：用户事后真的补装了
+ * （声明齐、落盘齐）就照旧给 PASS，否则「装好了也不认账」同样会让人不再相信这一项。
  */
 function checkInstalled(ctx) {
   if (ctx.skipInstall) {
@@ -506,6 +513,9 @@ function checkInstalled(ctx) {
     (name) => !existsSync(resolve(ctx.root, 'node_modules', ...name.split('/'), 'package.json')),
   );
 
+  /** 小票里的 `installed=false`：初始化时跳过了安装（见盘上注释）。 */
+  const skippedAtInit = ctx.config?.installed === false;
+
   if (undeclared.length || missing.length) {
     ctx.depsMissing = true;
     const parts = [];
@@ -519,9 +529,18 @@ function checkInstalled(ctx) {
     // 所以少了 `add` 那几条时，光跑 `pnpm install` 是补不回来的
     const commands = installCommands(ctx.plan ?? { lockfile: 'pnpm', deps: [], devDeps: [] });
     const hint = commands.length ? `先执行：${commands.join(' && ')}` : '执行一次安装命令';
+    if (skippedAtInit) {
+      return {
+        skip: true,
+        detail: `初始化时用的是 --skip-install（${CONFIG_FILE} 记着 installed=false），依赖缺失属预期；`
+          + `${parts.join('；')}。${hint}，再跑一次本校验即可`,
+      };
+    }
     return { ok: false, detail: `${parts.join('；')}；${hint}` };
   }
-  return { ok: true, detail: `${names.length} 个包均已声明并安装` };
+
+  const note = skippedAtInit ? '（初始化时跳过了安装，现已补齐）' : '';
+  return { ok: true, detail: `${names.length} 个包均已声明并安装${note}` };
 }
 
 /** 12. 类型检查可跑（有 typecheck 脚本就跑它，否则退回 `nuxt prepare`） */
