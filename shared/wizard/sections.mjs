@@ -149,10 +149,19 @@ export function renderPackageScripts(selection) {
   }
   // Stylelint 有两条来路：预处理器（Sass / Less）自带，或第三列的独立开关。
   // 它对 Stylus 的支持有限，选了也不给脚本，免得生成一个「跑起来一堆误报」的命令。
+  //
+  // glob 必须覆盖该预处理器**实际写出的扩展名**，而不是「扩展名等于预处理器名」：
+  // Sass 的产物是 `tokens.scss`（`.sass` 是缩进语法的另一种写法，本项目不生成），
+  // 早先按 `**/*.{css,sass}` 取，于是 sass 产物里唯一的样式文件永远不在检查范围内 ——
+  // 装了 `stylelint-config-standard-scss` 却一条 scss 都不扫，是「看起来有门禁」的假象。
+  const STYLE_GLOBS = {
+    sass: '**/*.{css,scss,sass}',
+    less: '**/*.{css,less}',
+  };
   const pre = selection.preprocessor;
   const stylelintOn = lint.has('stylelint') || pre === 'sass' || pre === 'less';
   if (stylelintOn) {
-    const glob = pre === 'sass' || pre === 'less' ? `**/*.{css,${pre}}` : '**/*.css';
+    const glob = STYLE_GLOBS[pre] ?? '**/*.css';
     lines.push(`"lint:style": "stylelint \\"${glob}\\"",`);
   }
   if (values.has('test')) {
