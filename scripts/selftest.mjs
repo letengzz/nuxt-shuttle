@@ -792,14 +792,21 @@ function simulateInstalled(dir) {
     const progress = readFileSync(join(TEMPLATE_ROOT, 'app/pages/setup/progress.vue'), 'utf8');
     assert(/useHead\(\{ title: pageTitle \}\)/.test(progress), '进度页必须用 useHead 绑定动态标题');
 
-    // ④ 只读接口的响应不许被缓存：轮询拿到旧状态比没有进度更糟。
+    // ④ 四个接口的响应都不许被缓存：轮询拿到旧状态比没有进度更糟，计划拿到旧版本则更危险
+    //    （用户以为要删 7 个文件，实际会删 9 个）。SSE 的头在 stream.ts 里单独声明。
     for (const [file, name] of [
       ['server/api/wizard/status.get.ts', 'status'],
       ['server/api/wizard/schema.get.ts', 'schema'],
+      ['server/api/wizard/plan.post.ts', 'plan'],
     ]) {
       const handler = readFileSync(join(TEMPLATE_ROOT, file), 'utf8');
       assert(/'cache-control',\s*'no-store'/.test(handler), `${name} 接口必须声明 no-store`);
     }
+    const stream = readFileSync(join(TEMPLATE_ROOT, 'server/utils/wizard/stream.ts'), 'utf8');
+    assert(
+      /'cache-control':\s*'no-cache, no-store, no-transform'/.test(stream),
+      'init 的 SSE 响应也要带 no-store（与另外三个接口同一个契约）',
+    );
   });
 
   g.check('A18 第四轮：导入闭环、轮询单飞、状态签名与有界日志尾部', async () => {
@@ -2070,7 +2077,8 @@ function simulateInstalled(dir) {
     eq(device.files, [], 'device 不需要生成文件');
     eq(device.css, [], 'device 不引入样式（没有 css 槽可落）');
 
-    const plan = ctxOf({ modules: ['device'] }).plan;
+    // lintTools 置空：本用例只看 device 自己（默认勾选 ESLint 会额外带入 @nuxt/eslint）。
+    const plan = ctxOf({ modules: ['device'], lintTools: [] }).plan;
     eq(plan.modules, ['@nuxtjs/device'], '选中后模块进入 modules 数组');
     assert(plan.deps.includes('@nuxtjs/device'), '选中后包进入依赖清单');
 
@@ -2092,6 +2100,73 @@ function simulateInstalled(dir) {
       rules: OPTIONS.rules.map((r) => (r.id === 'device-x-ssg' ? { ...r, when: { ...r.when, render: 'spa' } } : r)),
     };
     eq(hitIds(mutated, { modules: ['device'], render: 'ssg' }).filter((id) => id === 'device-x-ssg'), [], '变异：规则不再匹配 ssg 时应失配');
+  });
+
+  g.check('B21 依赖闭包里的构建脚本已获许可（否则 install 阶段会被 pnpm 拦住）', async () => {
+    // pnpm 11+ 的 strictDepBuilds：闭包里只要有一个带 pre/postinstall 的包没出现在
+    // allowBuilds 里，`pnpm add` 就以 ERR_PNPM_IGNORED_BUILDS 退出，初始化停在 install。
+    // 受影响的这两个都是**一级选项**（不是实验性），必须开箱可用。
+    //
+    // 两条链是实测出来的（空目录里 `pnpm add` 读报错原文），不是猜的：
+    //   ant-design-vue → @simonwep/pickr → core-js（脚本只打印赞助信息，pnpm 不区分用途）
+    //   @nuxt/ui       → reka-ui → vaul-vue → @vueuse/core@10 → vue-demi（脚本负责 Vue 版本切换）
+    // 复核方式：`pnpm add <候选依赖>` 看那句 `Ignored build scripts:`，或装完后 `pnpm ignored-builds`。
+    for (const [value, pkg] of [
+      ['ant-design-vue', 'core-js'],
+      ['nuxt-ui', 'vue-demi'],
+    ]) {
+      const item = BY_KEY.get('ui').options.find((o) => o.value === value);
+      assert(item, `ui 组应有 ${value} 候选`);
+      includes(item.allowBuilds ?? [], pkg, `${value} 的 allowBuilds 要含 ${pkg}`);
+      // 候选上写了还不够：allowBuilds 要真的汇总进计划，才会被写进 pnpm-workspace.yaml。
+      includes(ctxOf({ ui: value }).plan.allowBuilds, pkg, `${value} 的 ${pkg} 要进 plan.allowBuilds`);
+    }
+
+    // 变异对照：把 ui 组所有候选的 allowBuilds 清空，计划里就不该再有它们 ——
+    // 同时钉住「allowBuilds 只能来自候选声明」，别处偷偷塞进来的不算数。
+    const stripped = {
+      ...OPTIONS,
+      groups: OPTIONS.groups.map((g) => (g.key === 'ui'
+        ? { ...g, options: g.options.map((o) => ({ ...o, allowBuilds: [] })) }
+        : g)),
+    };
+    eq(
+      buildPlan(stripped, { selection: normalizeSelection(stripped, { ui: 'nuxt-ui' }) }).allowBuilds,
+      [],
+      '变异：清空候选声明后 plan.allowBuilds 应为空',
+    );
+  });
+
+  g.check('B22 勾了 ESLint 就真的能跑：模块注册 + 不扫引擎目录', async () => {
+    // 两处缺口都会让产物 `pnpm lint` 直接失败，而且都不报「配置错」，报的是别的东西：
+    //   ① eslint.config.mjs 第一行读 `.nuxt/eslint.config.mjs` —— 那文件是 @nuxt/eslint
+    //      模块在 prepare 时生成的。只装包、不把模块写进 nuxt.config 的 modules，
+    //      它就永远不会出现，`eslint .` 报 ERR_MODULE_NOT_FOUND；
+    //   ② `eslint .` 会把保留下来的 scripts/ 与 shared/ 一起扫，其中
+    //      scripts/templates/generated/stylelint.config.mjs 带 {{占位符}}、shared/wizard/types.ts
+    //      在默认解析器下也不合法 —— 一屏 Parsing error 会把真正的应用代码问题埋掉。
+    const eslintTool = BY_KEY.get('lintTools').options.find((o) => o.value === 'eslint');
+    assert(eslintTool, 'lintTools 组应有 eslint 候选');
+    includes(eslintTool.modules ?? [], '@nuxt/eslint', 'eslint 工具要把 @nuxt/eslint 注册为模块');
+    includes(ctxOf({ lintTools: ['eslint'] }).plan.modules, '@nuxt/eslint', '模块要汇总进 plan.modules');
+    // 变异：不勾 ESLint 时不该有这个模块 —— 证明它来自选择而不是模板里的固定值。
+    assert(
+      !ctxOf({ lintTools: ['prettier'] }).plan.modules.includes('@nuxt/eslint'),
+      '变异：没勾 ESLint 却出现了 @nuxt/eslint',
+    );
+
+    const template = readFileSync(join(TEMPLATE_ROOT, 'scripts/templates/generated/eslint.config.mjs'), 'utf8');
+    assert(
+      /ignores: \['scripts\/\*\*', 'shared\/\*\*'\]/.test(template),
+      'eslint 模板要排除 scripts/ 与 shared/（引擎与模板不是应用代码）',
+    );
+
+    // 走一遍真引擎：产物里的 nuxt.config.ts 必须真的带着这个模块。
+    const dir = freshRepo('b22');
+    const { code, out } = await initRepo(dir, { ui: 'element-plus', lintTools: ['eslint'], engineering: [] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    includes(readText(dir, 'nuxt.config.ts'), "'@nuxt/eslint'", '产物 nuxt.config.ts 的 modules 里要有 @nuxt/eslint');
+    includes(readText(dir, 'eslint.config.mjs'), "ignores: ['scripts/**', 'shared/**']", '产物 eslint.config.mjs 要带 ignores');
   });
 }
 

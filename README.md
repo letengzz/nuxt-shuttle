@@ -50,7 +50,7 @@ node scripts/init.mjs --selection ./my-selection.json --dry-run
 ```text
 nuxt-shuttle/
 ├─ app/
-│  ├─ app.vue                        # 应用根（只有 NuxtLayout / NuxtPage）
+│  ├─ app.vue                        # 应用根（NuxtRouteAnnouncer + NuxtPage，路由切换有读屏播报）
 │  ├─ pages/
 │  │  ├─ index.vue                   # 引导期：重定向到 /setup
 │  │  └─ setup/
@@ -167,6 +167,10 @@ UI 组件库的样式必须在你的业务样式**之前**。这个顺序在所�
 | 3 | 进程级令牌 | 服务启动时生成一次、注入 HTML，请求需带同名 header（刷新页面不换值） |
 | 4 | 单次初始化锁 | 存在 `template.init.lock` 时拒绝再次执行 |
 | 5 | 无任意路径 | 所有路径来自 `options.json` 常量 + 引擎内置白名单 |
+
+四条接口（`schema` / `plan` / `init` / `status`）的响应都声明 `cache-control: no-store`
+（`init` 的 SSE 是 `no-cache, no-store, no-transform`）：计划与进度都是「这一刻才对」的东西，
+留在任何一层缓存里，下一次初始化就会读到上一次的答案。
 
 不要用「判断 referer」代替令牌 —— referer 可伪造，且在 `Referrer-Policy: no-referrer`
 下为空。真正的判据是**服务端生成、只出现在渲染结果里的随机值**。
@@ -288,6 +292,18 @@ node scripts/run-gates.mjs
   （默认一台桌面 Chrome），所以移动端首屏会先渲染桌面布局、脚本就位后再闪成移动端。
   向导对「SSG + 设备检测」只给 warn（`device-x-ssg`）而不是阻断 —— 用 `<ClientOnly>` 包住依赖
   设备的分支就能消除闪烁；要按 UA 输出不同 HTML 则必须用 SSR / 混合模式。
+- **`lint` 只检查应用代码**：`scripts/`（保留的引擎，其中 `templates/` 下是带花括号占位符的模板文件）
+  与 `shared/` 被 `ignores` 排除 —— 它们不是你的代码，扫进去只会得到一屏解析错误。这条成立的前提是
+  `@nuxt/eslint` 在 `nuxt.config.ts` 的 `modules` 里（勾 ESLint 时引擎会自动加），
+  `eslint.config.mjs` 第一行读的 `.nuxt/eslint.config.mjs` 就由它在 `nuxt prepare` 时生成。
+- **依赖不写版本，等于把产物交给上游的 major**：2026-12 实测两处 —— `typescript` 装到 7.x 后
+  `vue-tsc` 3.3 通过 `typescript/lib/*` 深层路径加载失败（选了严格模式时 `pnpm typecheck` 必红）；
+  `eslint` 装到 10.x 后 typescript-eslint 8 的解析器不生效（`.ts` 一屏 `Parsing error`）。
+  临时修法是在产物里手工 `pnpm add -D typescript@^5.9.0` / `eslint@^9`；让候选能声明版本说明符属引擎改动。
+- **`allowBuilds` 要覆盖整个依赖闭包**：pnpm 11+ 的 `strictDepBuilds` 会把「闭包里有一个未经审查的
+  安装脚本」直接变成安装中断。向导已为三个已知的候选声明了许可（`@nuxt/image` → `sharp`、
+  `ant-design-vue` → `@simonwep/pickr` → `core-js`、`@nuxt/ui` → `reka-ui` → `vue-demi`）。
+  升级依赖后用空目录 `pnpm add <候选依赖>` 看那句 `Ignored build scripts:`，或 `pnpm ignored-builds` 复核。
 
 ## License
 

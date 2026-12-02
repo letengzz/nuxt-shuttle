@@ -64,6 +64,9 @@
               "path": "ant-design-vue/dist/reset.css",
               "slot": "ui"
             }
+          ],
+          "allowBuilds": [
+            "core-js"
           ]
         },
         {
@@ -113,6 +116,9 @@
               "path": "~/assets/styles/ui-nuxt.css",
               "slot": "ui"
             }
+          ],
+          "allowBuilds": [
+            "vue-demi"
           ]
         },
         {
@@ -597,6 +603,9 @@
           "note": "eslint + @nuxt/eslint + eslint.config.mjs，附 lint / lint:fix 脚本。开启 Prettier 时格式类规则由它接管",
           "devDeps": [
             "eslint",
+            "@nuxt/eslint"
+          ],
+          "modules": [
             "@nuxt/eslint"
           ],
           "files": [
