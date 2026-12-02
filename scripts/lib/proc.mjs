@@ -14,6 +14,7 @@
  * 全程没有任何字符串拼接，因此没有一个参数能被解释成第二条命令。
  */
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 
 /** 出错时保留的尾部输出行数：够看清原因，又不会把日志刷爆 */
 export const TAIL_LINES = 20;
@@ -26,18 +27,30 @@ export function spawnSpec(bin, args) {
   return [bin, args];
 }
 
-/** 按 `\n` 切分流数据。最后一段没有换行的残余留在缓冲里，等下一次或收尾时再处理。 */
+/**
+ * 按 `\n` 切分流数据。最后一段没有换行的残余留在缓冲里，等下一次或收尾时再处理。
+ *
+ * 解码必须交给 `StringDecoder`，不能对每个 chunk 直接 `String(chunk)`：
+ * 管道另一端是按**字节**切块的（默认 64 KB），一个中文字符的 3 个字节完全可能
+ * 横跨两块。逐块 `toString('utf8')` 会在切点各留一个 U+FFFD，日志里就成了
+ * `安装���：依赖` —— 而初始化引擎的输出恰恰全是中文，安装阶段的日志一长就必然踩到。
+ * `StringDecoder` 把不完整的多字节序列留到下一块再拼，`end()` 才吐出真正的残尾。
+ */
 export function lineReader(onLine) {
   let buffer = '';
+  const decoder = new StringDecoder('utf8');
   return {
     push(chunk) {
-      buffer += String(chunk);
+      // 允许直接喂字符串（自测与部分调用方这么用），Buffer 才走解码器。
+      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
       for (let index = buffer.indexOf('\n'); index !== -1; index = buffer.indexOf('\n')) {
         onLine(buffer.slice(0, index).replace(/\r$/, ''));
         buffer = buffer.slice(index + 1);
       }
     },
     flush() {
+      // 流结束时解码器里可能还压着半截字符：不 end() 就会连同最后一行一起丢掉。
+      buffer += decoder.end();
       if (!buffer) return;
       onLine(buffer.replace(/\r$/, ''));
       buffer = '';
