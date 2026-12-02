@@ -35,3 +35,8 @@ logs
 .init-backup/
 template.init.lock
 .wizard-selection.json
+
+# 本机维护/自动化工具的工作目录（每日维护日志、候选池等）。
+# 它属于「本机过程数据」，不该出现在 git status 里每天挡视线 ——
+# 挡久了就会有人顺手 `git add -A` 把它带进提交。
+.workbuddy/

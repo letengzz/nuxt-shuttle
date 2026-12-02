@@ -129,7 +129,8 @@ nuxt-shuttle/
 CSS 的层叠只看加载顺序与选择器权重：原子化框架的 reset 必须在你的样式**之前**，
 UI 组件库的样式必须在你的业务样式**之前**。这个顺序在所有主流组合里都成立，所以写死。
 
-三条纯 CSS 纪律：不用 `!important`（唯一例外写在 `base.css` 的 reduced-motion 块里）、
+三条纯 CSS 纪律：不用 `!important`（唯一例外写在 `base.css` 的 reduced-motion 块里，
+它同时压住 transition、关键帧动画与 `scroll-behavior: smooth`）、
 不在组件里写行内 `style` 表达布局、`wizard.css` **不进**全局 `css` 数组。
 
 ## 安全：引导器是「能删文件能装依赖」的本地服务
@@ -139,13 +140,23 @@ UI 组件库的样式必须在你的业务样式**之前**。这个顺序在所�
 | # | 闸门 | 判据 |
 | --- | --- | --- |
 | 1 | 仅开发模式 | `import.meta.dev` 为真，生产构建里这些接口被 tree-shake |
-| 2 | 仅本机访问 | 请求来源为 `127.0.0.1` / `::1` |
-| 3 | 一次性令牌 | 页面加载时服务端生成并注入 HTML，请求需带同名 header |
+| 2 | 仅本机访问 | 请求来源为 `127.0.0.1` / `::1`（Nitro dev 下常拿不到地址，此时由闸 3/4 把关，见下） |
+| 3 | 进程级令牌 | 服务启动时生成一次、注入 HTML，请求需带同名 header（刷新页面不换值） |
 | 4 | 单次初始化锁 | 存在 `template.init.lock` 时拒绝再次执行 |
 | 5 | 无任意路径 | 所有路径来自 `options.json` 常量 + 引擎内置白名单 |
 
 不要用「判断 referer」代替令牌 —— referer 可伪造，且在 `Referrer-Policy: no-referrer`
-下为空。真正的判据是**服务端生成的、只出现在渲染结果里的一次性随机值**。
+下为空。真正的判据是**服务端生成、只出现在渲染结果里的随机值**。
+
+令牌的寿命是**一个进程**，不是「一次请求」：换新值会让多标签页、以及「初始化失败后原地
+重试」当场失效（旧页面拿着上一轮的令牌，一路 403），而本模板的失败路径恰恰要求用户能原地
+重试。「只跑一次」这条约束由闸 4 的锁承担 —— 令牌负责的是另一件事：跨站页面读不到它。
+
+闸 2 有一个实测出来的边界：Nitro 的 dev 运行时用 unenv 的 MockSocket 承接请求，
+`socket.remoteAddress`、`socket._sockname`、`event.context.clientAddress` 全是空。
+也就是说向导真正运行的环境里，来源地址通常拿不到 —— 所以判据只能是「**拿得到**且
+不在回环内才拒绝」，改成「拿不到就拒绝」会让 `/api/wizard/*` 在本机也一律 403、向导
+直接不可用。这一条在 `guard.ts` 的注释与自测 A25 里都钉着，改之前先读那两处。
 
 ## 常用命令
 
@@ -159,6 +170,7 @@ node scripts/init.mjs --selection ./sel.json             # 真正执行
 node scripts/init.mjs --check                            # 漂移检测（可挂 CI）
 node scripts/init.mjs --rollback                         # 回到最近一次快照
 node scripts/verify.mjs                                  # 12 项产物复核
+node scripts/verify.mjs --skip-handwritten                # 你自己改过 nuxt.config.ts 手写区时用（第 9 项跳过，仍核对锚点）
 node scripts/verify.mjs --typecheck-timeout 600           # 冷缓存机器上放宽第 12 项（默认 300 秒，范围 30～3600）
 node scripts/selftest.mjs                                # 引擎自测（含变异测试）
 node scripts/matrix.mjs --dry-run-all                    # 224 种有效组合全矩阵（名义 288，阻断 64）
