@@ -170,6 +170,7 @@
           "devDeps": [
             "sass-embedded",
             "stylelint",
+            "stylelint-config-standard",
             "stylelint-config-standard-scss"
           ],
           "modules": [],
@@ -193,6 +194,7 @@
           "devDeps": [
             "less",
             "stylelint",
+            "stylelint-config-standard",
             "stylelint-config-standard-less"
           ],
           "modules": [],
@@ -581,7 +583,8 @@
           "desc": "样式检查；未选预处理器时只查 .css 文件",
           "note": "stylelint + stylelint.config.mjs，附 lint:style 脚本。选 Sass / Less 时预处理器已自带 stylelint，这里只决定是否在第三列保留它的规则卡",
           "devDeps": [
-            "stylelint"
+            "stylelint",
+            "stylelint-config-standard"
           ],
           "files": [
             "stylelint.config.mjs"
@@ -934,6 +937,17 @@
         ]
       },
       "message": "@nuxt/image 的默认 ipx provider 需要服务端来实时处理图片，纯静态部署下拿不到这个服务端。出路：把 provider 换成 ipxStatic 并预生成全部尺寸，或改用 SSG 之外的模式。不改的后果是线上图片 404 或原图直出（体积不受控）。"
+    },
+    {
+      "id": "docker-x-ssg",
+      "level": "warn",
+      "when": {
+        "render": "ssg",
+        "engineering": [
+          "docker"
+        ]
+      },
+      "message": "SSG 的产物只有静态文件（nitro preset static → .output/public），而 Dockerfile 的 runtime 阶段执行的是 node .output/server/index.mjs，deploy/nginx.conf 也把流量代理到 app:3000 —— 这两处都假设有一个 Node 服务在跑。出路：把 Dockerfile 的 CMD 改成 nginx/caddy 直接 serve .output/public（同时删掉 HEALTHCHECK 里的 /api/health 探测），或者把渲染模式改回 SSR / 混合。不改的后果是镜像能构建成功、容器启动即退出，编排层按 HEALTHCHECK 反复重启并报「服务不健康」。"
     },
     {
       "id": "spa-x-image",
