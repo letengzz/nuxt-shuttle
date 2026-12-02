@@ -23,12 +23,21 @@ export default defineConfig({
 
   theme: {
     colors: {
-      // 与 app/assets/styles/tokens.css 的品牌色对齐，两套写法指向同一个色值。
+      // 指向 tokens.css 里的 CSS 变量，而不是再抄一份色值。
+      //
+      // 为什么不是十六进制：品牌色在两个地方出现（这里的工具类、tokens 的 --brand-*），
+      // 抄两份就等于有两个事实来源，改配色时漏掉一处的话，`bg-brand-500` 和
+      // `var(--brand-500)` 会在同一页上出现两种绿。Nuxt UI 那条路径（ui-nuxt.css）
+      // 也是这么接的：`--color-brand-500: var(--brand-500)`。
+      //
+      // 代价要提前知道：UnoCSS 拿不到具体色值，`bg-brand-500/50` 这类**透明度修饰**
+      // 算不出结果（生成的声明会被浏览器丢掉）。需要半透明就用
+      // `bg-[color-mix(in_srgb,var(--brand-500)_50%,transparent)]`，或者直接写在 <style> 里。
       brand: {
-        50: '#effdf5',
-        500: '#00dc82',
-        600: '#00c16a',
-        700: '#007f45',
+        50: 'var(--brand-50)',
+        500: 'var(--brand-500)',
+        600: 'var(--brand-600)',
+        700: 'var(--brand-700)',
       },
     },
   },
