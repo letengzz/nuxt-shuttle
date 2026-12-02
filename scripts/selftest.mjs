@@ -70,6 +70,7 @@ import {
 import { KEEP_FILES, WIZARD_FILES, isKeptPath } from '../shared/wizard/whitelist.mjs';
 import { runCli as engineCli, internals as engineInternals, parseArgs as engineParseArgs, safeJoin } from './init.mjs';
 import { enumerate, parseArgs as matrixParseArgs, scan as scanMatrix } from './matrix.mjs';
+import { lineReader } from './lib/proc.mjs';
 import { capturingEmitter, ensureDir, exists, makeRepo, readText, runDir, writeJson } from './lib/sandbox.mjs';
 import { checkRequires, exitCodeFor, formatState, internals as gatesInternals, parseCommand } from './run-gates.mjs';
 import { parseArgs as verifyParseArgs, runVerify } from './verify.mjs';
@@ -1189,6 +1190,100 @@ function simulateInstalled(dir) {
     // 只查声明本身（`xxx: yyy !important;`），注释里提到这个词不算违反纪律。
     assert(!/:[^;{}]*!important\s*;/.test(css), '样式升级靠选择器顺序，不用 !important 声明');
   });
+
+  g.check('A24 子进程输出：多字节字符跨 chunk 不能被切坏', async () => {
+    // 管道是按**字节**切块的（默认 64 KB），一个汉字的 3 个字节完全可能横跨两块。
+    // 逐块 `String(chunk)` 会在切点各吐一个 U+FFFD，日志变成 `安装���：依赖` ——
+    // 而初始化引擎的输出全是中文，装到一半的日志必然踩到。正确做法是 StringDecoder。
+    const collect = () => {
+      const lines = [];
+      const reader = lineReader((line) => lines.push(line));
+      return { lines, reader };
+    };
+
+    // ① 切点落在一个三字节汉字中间
+    {
+      const { lines, reader } = collect();
+      const bytes = Buffer.from('安装中：依赖已就绪\n下一步\n', 'utf8');
+      const cut = bytes.indexOf(Buffer.from('中', 'utf8')) + 1;
+      assert(cut > 0, '样本里得有「中」这个字');
+      reader.push(bytes.subarray(0, cut));
+      reader.push(bytes.subarray(cut));
+      reader.flush();
+      eq(lines, ['安装中：依赖已就绪', '下一步'], '跨 chunk 的中文必须完整还原');
+      // 变异对照：把实现退回 `String(chunk)`，上一行会得到「安装\uFFFD\uFFFD\uFFFD：依赖已就绪」。
+      assert(!lines.join('').includes('\uFFFD'), '不许出现替换符（说明按 chunk 各自 toString 了）');
+    }
+
+    // ② CRLF 被切在 \r 与 \n 之间：行尾只去掉 \r，行内容不受影响
+    {
+      const { lines, reader } = collect();
+      reader.push('第一行\r');
+      reader.push('\n第二行');
+      reader.push(Buffer.from('\r\n', 'utf8'));
+      reader.flush();
+      eq(lines, ['第一行', '第二行'], 'CRLF 与跨 chunk 的行尾都要正确');
+    }
+
+    // ③ 末尾没有换行：残余留到 flush，且 flush 幂等（收尾可能被调用两次）
+    {
+      const { lines, reader } = collect();
+      reader.push(Buffer.from('没有换行的尾巴', 'utf8'));
+      eq(lines, [], '没有换行时先不输出');
+      reader.flush();
+      reader.flush();
+      eq(lines, ['没有换行的尾巴'], 'flush 吐出残余且只吐一次');
+    }
+  });
+
+  g.check('A25 闸 2：保留「拿不到地址就放行」，并把原因写进代码（防止再次被误加固）', async () => {
+    // 这条断言保护的是**一个已验证的坑**，不是某个写法偏好：
+    // Nitro dev 用 unenv 的 MockSocket 承接请求，remoteAddress / _sockname / clientAddress
+    // 全是空的。改成「拿不到就拒绝」之后，/api/wizard/* 在本机也一律 403（实测），
+    // 向导整个不可用。所以判据必须保持 `remote &&`，并且注释里要留下这条证据 ——
+    // 否则下一个人看到「未知即通过」又会来"修"一次。
+    const guard = readFileSync(join(TEMPLATE_ROOT, 'server/utils/wizard/guard.ts'), 'utf8');
+    assert(
+      /if \(remote && !LOOPBACK\.has\(remote\)\)/.test(guard),
+      '判据必须是「拿得到地址且不在回环内才拒绝」',
+    );
+    assert(
+      !/if \(!remote \|\| !LOOPBACK\.has\(remote\)\)/.test(guard),
+      '不许改成「拿不到地址也拒绝」—— Nitro dev 下地址恒为空，向导会全挂',
+    );
+    assert(/xForwardedFor: false/.test(guard), '必须显式关掉 x-forwarded-for，否则客户端能自称 127.0.0.1');
+    // 注释是这条判据的一部分：它解释了为什么不能"顺手加固"
+    assert(/MockSocket/.test(guard), '注释里要留下 MockSocket 这条实测证据');
+    assert(/403/.test(guard), '注释里要写清加固后的实际后果（全部 403）');
+
+    // 变异对照：把判据改成严格版，第一条断言必须失配
+    const mutant = guard.replace(
+      'if (remote && !LOOPBACK.has(remote))',
+      'if (!remote || !LOOPBACK.has(remote))',
+    );
+    assert(
+      !/if \(remote && !LOOPBACK\.has\(remote\)\)/.test(mutant),
+      '变异：改成严格版后断言应失配（证明它真的在看这一行）',
+    );
+  });
+
+  g.check('A26 reduced-motion 不止压 transition：关键帧动画与平滑滚动也要停', async () => {
+    // 只写 `transition: none` 时，加载圈、骨架屏这类关键帧动画照转，
+    // 点击锚点后的 smooth 滚动照滑 —— 对前庭敏感的用户来说，「减少动态效果」等于没生效。
+    const css = readFileSync(join(TEMPLATE_ROOT, 'app/assets/styles/base.css'), 'utf8');
+    const block = css.match(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/);
+    assert(block, 'base.css 必须有 prefers-reduced-motion 块');
+    const body = block[1];
+    assert(/transition: none !important;/.test(body), '压 transition');
+    assert(/animation-duration: 0\.01ms !important;/.test(body), '压 animation-duration（给 0.01ms 而不是 0，见注释）');
+    assert(/animation-iteration-count: 1 !important;/.test(body), '循环动画只跑一次');
+    assert(/scroll-behavior: auto !important;/.test(body), '压 scroll-behavior 的平滑滚动');
+
+    // 纪律：!important 只允许出现在这一个块里（README 承诺的「唯一例外」）
+    const outside = css.replace(block[0], '');
+    const stray = [...outside.matchAll(/[a-zA-Z-]+\s*:[^;{}]*!important\s*;/g)].map((m) => m[0]);
+    eq(stray, [], 'reduced-motion 块之外不许出现 !important 声明');
+  });
 }
 
 /* ================================================================== *
@@ -1606,6 +1701,88 @@ function simulateInstalled(dir) {
     };
     assert(topKeys(mutated).length > 0, '变异：重复键必须被这条断言抓到');
   });
+
+  g.check('B14 stylelint 配置 extends 的包必须是直接 devDependency', async () => {
+    // `stylelint.config.mjs` 的 extends 里**恒有** `stylelint-config-standard`，
+    // 预处理器为 Sass / Less 时再追加对应的生态配置。这些名字直接写在产物配置文件里，
+    // 所以也必须出现在产物 package.json 的 devDependencies 里 ——
+    // 依赖「某个 config 会把它带进来」在 pnpm 的隔离 node_modules 下不成立
+    // （包在 .pnpm/<pkg>/node_modules 里，从产物根目录 require 不到）。
+    // 曾经的缺口：只勾第三列 Stylelint、预处理器选「不使用」时，devDeps 只有 stylelint 本体，
+    // `pnpm lint:style` 直接报 Could not find "stylelint-config-standard"。
+    const template = readFileSync(
+      new URL('./templates/generated/stylelint.config.mjs', import.meta.url),
+      'utf8',
+    );
+    const extendsPkgs = (text) => [
+      ...new Set([...text.matchAll(/'(stylelint-config-[a-z0-9-]+)'/g)].map((m) => m[1])),
+    ];
+    const uncovered = (devDeps, pkgs) => pkgs.filter((pkg) => !devDeps.includes(pkg));
+
+    const cases = [];
+    for (const preprocessor of ['none', 'sass', 'less', 'stylus']) {
+      for (const lintTools of [[], ['stylelint']]) cases.push({ preprocessor, lintTools });
+    }
+
+    for (const raw of cases) {
+      const label = `preprocessor=${raw.preprocessor} / lintTools=[${raw.lintTools.join(',')}]`;
+      const ctx = ctxOf(raw);
+      if (!ctx.plan.generatedFiles.includes('stylelint.config.mjs')) {
+        // 没生成配置就不该装 stylelint（Stylus + 不勾 Stylelint 走这条）
+        eq(ctx.plan.devDeps.filter((d) => d.startsWith('stylelint')), [], `${label}：不生成配置就别装 stylelint`);
+        continue;
+      }
+      const { text, missing } = renderTemplate(template, ctx.templateVars);
+      eq(missing, [], `${label}：模板占位符全部有声明`);
+      assert(ctx.plan.devDeps.includes('stylelint'), `${label}：必须装 stylelint 本体`);
+      eq(uncovered(ctx.plan.devDeps, extendsPkgs(text)), [], `${label}：extends 里的包都必须是直接 devDep`);
+    }
+
+    // 变异对照：把 stylelint 候选里的 stylelint-config-standard 摘掉，
+    // 纯 CSS 那条必须报出来 —— 证明这条断言真的在比对 devDeps，而不是恒真。
+    const mutated = {
+      ...OPTIONS,
+      groups: OPTIONS.groups.map((grp) => ({
+        ...grp,
+        options: grp.options.map((opt) => (opt.value === 'stylelint'
+          ? { ...opt, devDeps: (opt.devDeps ?? []).filter((d) => d !== 'stylelint-config-standard') }
+          : opt)),
+      })),
+    };
+    const mutatedCtx = { plan: buildPlan(mutated, { selection: normalizeSelection(mutated, { preprocessor: 'none', lintTools: ['stylelint'] }) }) };
+    const mutatedCovered = uncovered(mutatedCtx.plan.devDeps, ['stylelint-config-standard']);
+    eq(mutatedCovered, ['stylelint-config-standard'], '变异：摘掉 devDep 后这条断言必须变红');
+  });
+
+  g.check('B15 产物里不留模板品牌：appName / 站点名 / 语言包 / 镜像名都是中性的', async () => {
+    // 模板的名字出现在产物里是最难被发现的缺陷：不影响构建、不报错，
+    // 只是用户的首页 h1、<title>、sitemap 和镜像标签上写着「Nuxt Shuttle」。
+    // 这里覆盖四条产出路径（引擎渲染的区间、生成的文件、手写区、compose）。
+    const ctx = ctxOf({ ui: 'none', modules: ['seo', 'i18n'], engineering: ['docker'] });
+    const sections = ctx.sections['nuxt.config.ts'];
+    assert(!/Nuxt Shuttle/.test(sections.RUNTIME ?? ''), 'RUNTIME 区间的 appName 不该是模板品牌');
+    includes(sections.RUNTIME, '我的应用', 'RUNTIME 应给一个中性的默认站点名（用户拿到就改）');
+    assert(!/Nuxt Shuttle/.test(sections.MODULE_OPTIONS ?? ''), 'seo 候选的 site.name 不该是模板品牌');
+
+    // 生成的语言包：title 会直接出现在页面标题与分享卡片里
+    for (const locale of ['zh', 'en']) {
+      const pack = JSON.parse(readFileSync(join(TEMPLATE_ROOT, `scripts/templates/generated/i18n/locales/${locale}.json`), 'utf8'));
+      assert(!/Nuxt Shuttle/.test(pack.app.title), `${locale}.json 的 app.title 不该是模板品牌`);
+      assert(!/Shuttle/.test(pack.app.description), `${locale}.json 的描述不该提模板名`);
+    }
+
+    // compose 镜像标签：写死模板名会让用户的私有仓库里全是 nuxt-shuttle:local
+    const compose = readFileSync(join(TEMPLATE_ROOT, 'scripts/templates/generated/compose.yaml'), 'utf8');
+    assert(!/image:\s*nuxt-shuttle/.test(compose), 'compose 的镜像名不能带模板名');
+    includes(compose, '目录名', '注释里应说明不写 image 时的默认命名规则（按目录名）');
+
+    // 手写区的默认标题同理（初始化后逐字节留在用户仓库里）
+    const config = readFileSync(join(TEMPLATE_ROOT, 'nuxt.config.ts'), 'utf8');
+    assert(!/title: 'Nuxt Shuttle'/.test(config), 'nuxt.config.ts 手写区的默认标题不该是模板品牌');
+    // 但向导页必须自己顶上去 —— 否则引导期的标签页变成「我的应用 · 初始化」那种混乱
+    const setup = readFileSync(join(TEMPLATE_ROOT, 'app/pages/setup/index.vue'), 'utf8');
+    assert(/useHead\(\{ title: 'Nuxt Shuttle/.test(setup), '选择页要用 useHead 声明自己的标题');
+  });
 }
 
 /* ================================================================== *
@@ -1788,6 +1965,38 @@ function simulateInstalled(dir) {
     eq(await promise, 1, 'verify 退出码');
     includes(out.text(), 'FAIL  6', '第 6 项应报红');
     includes(out.text(), 'PASS  9', '第 9 项不该被牵连（手写区确实没动）');
+  });
+
+  g.check('D6 手写区被自己改过：默认报红并给出 --skip-handwritten 出路，加开关后按跳过处理', async () => {
+    // 手写区按定义归用户，可 D3 又要求「改了就红」—— 这两件事只能靠一个**显式**开关调和：
+    // 默认保持严格（初始化刚跑完那一刻它能抓到引擎改写），自定义过的人自己声明跳过。
+    const dir = freshRepo('d6');
+    await initRepo(dir, { ui: 'none' });
+    const text = readText(dir, 'nuxt.config.ts');
+    const patched = text.replace('  devtools: { enabled: true },', '  devtools: { enabled: true },\n  // 我的改动');
+    assert(patched !== text, '变异没生效');
+    writeText(dir, 'nuxt.config.ts', patched);
+
+    const strict = verifyRepo(dir);
+    eq(await strict.promise, 1, '默认仍应报红');
+    includes(strict.out.text(), 'FAIL  9', '第 9 项报红');
+    includes(strict.out.text(), '--skip-handwritten', '失败文案里必须给出可执行的出路');
+
+    // 加开关：这一项变成「跳过」，退出码回到 0，且锚点仍然核对
+    const lenient = verifyRepo(dir, { skipHandwritten: true });
+    eq(await lenient.promise, 0, `加开关后不该有失败项（${lenient.out.text('error')}）`);
+    includes(lenient.out.text(), 'SKIP  9', '第 9 项应为跳过而不是通过');
+    includes(lenient.out.text(), '--skip-handwritten', '跳过原因要写清');
+
+    // 对照：锚点被删时，开关不能把这条也一起跳过 —— 否则它就成了万能后门
+    writeText(dir, 'nuxt.config.ts', readText(dir, 'nuxt.config.ts').replace(/\n\s*compatibilityDate: '[^']*',/, ''));
+    const broken = verifyRepo(dir, { skipHandwritten: true });
+    eq(await broken.promise, 1, '锚点缺失仍应报红');
+    includes(broken.out.text(), 'FAIL  9', '锚点判定不该被开关绕过');
+
+    // 参数解析：开关真的被认出来（不是被当成未知参数）
+    eq(verifyParseArgs(['--skip-handwritten']).skipHandwritten, true, '--skip-handwritten 应解析为 true');
+    eq(verifyParseArgs([]).skipHandwritten, false, '缺省为 false');
   });
 }
 
@@ -2199,6 +2408,38 @@ function simulateInstalled(dir) {
     includes(out.text('note'), '尚未落盘', '应以提示说明依赖没装');
     includes(out.text('note'), 'pnpm add', '提示里要给出可粘贴的补跑命令');
   });
+
+  g.check('F17 README 的关键事实与实现一致（防文档漂移）', async () => {
+    // 这份文档已经漂移过三次（阶段表把 apply/install 写反、marker 只列 5 个、
+    // Nuxt 版本落后）。它们不影响任何测试，只是让新人在第一页就建立错误的心智模型，
+    // 所以这里把最容易漂的几条钉住 —— 只钉「代码里有唯一答案」的事实，不钉叙述性文字。
+    const readme = readFileSync(join(TEMPLATE_ROOT, 'README.md'), 'utf8');
+
+    // ① 令牌是进程级，一次性由锁承担（见 guard.ts 的注释）
+    assert(!/一次性令牌/.test(readme), 'README 不许把令牌写成「一次性令牌」');
+    assert(!/一次性随机值/.test(readme), 'README 不许把令牌写成「一次性随机值」');
+    includes(readme, '进程级', 'README 要说明令牌的作用域是一个进程');
+
+    // ② 阶段顺序：install 必须在 apply 之前（sections 要等依赖装完才落盘）
+    const installAt = readme.indexOf('| 3 | `install`');
+    const applyAt = readme.indexOf('| 4 | `apply`');
+    assert(installAt > 0 && applyAt > 0, 'README 的五阶段表应包含 install 与 apply 两行');
+    assert(installAt < applyAt, '阶段表顺序必须是 install 在 apply 之前');
+
+    // ③ marker 数量：nuxt.config.ts 8 行 + package.json 1 + pnpm-workspace 1
+    eq((readme.match(/\| `nuxt\.config\.ts` \| `TEMPLATE:/g) ?? []).length, 8, 'marker 表要列满 nuxt.config.ts 的 8 个区间');
+    eq((readme.match(/\| `package\.json` \| `TEMPLATE:/g) ?? []).length, 1, 'marker 表要有 package.json 的 1 个区间');
+    eq((readme.match(/\| `pnpm-workspace\.yaml` \| `TEMPLATE:/g) ?? []).length, 1, 'marker 表要有 pnpm-workspace 的 1 个区间');
+
+    // ④ 组合数：与 matrix 的实跑结果一致（写在两处，改了候选要一起改）
+    const matrix = JSON.parse(readFileSync(join(TEMPLATE_ROOT, 'server/utils/wizard/options.json'), 'utf8'));
+    const dims = ['ui', 'preprocessor', 'atomic', 'render'].map(
+      (key) => matrix.groups.find((g) => g.key === key).options.length,
+    );
+    const nominal = dims.reduce((a, b) => a * b, 1);
+    includes(readme, `名义 ${nominal}`, 'README 的名义组合数要与选项数量一致');
+    includes(readme, `名义 ${nominal} 种`, '正文章节里的名义组合数也要一致');
+  });
 }
 
 /* ================================================================== *
@@ -2218,7 +2459,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 13, '规则总数');
+    eq(OPTIONS.rules.length, 14, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));
