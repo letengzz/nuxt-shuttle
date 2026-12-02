@@ -134,10 +134,21 @@ input[type='text'] {
 }
 
 /* 全项目唯一一处被允许的 !important：可访问性要求「减少动态效果」必须
- * 能压过任何来源的 transition，而这条规则在样式表最前面，不靠 !important
- * 压不住后面的声明。除此之外任何地方都不许用。 */
+ * 能压过任何来源的声明，而这条规则在样式表最前面，不靠 !important 压不住后面的。
+ *
+ * 四个属性一起压，缺一个就漏一类动效：
+ *   transition —— 悬停/展开的过渡；
+ *   animation  —— 关键帧动画（loading 圈、骨架屏的呼吸）。只压 transition 时
+ *                 它照转，用户看到的仍是「一直在动」；
+ *   scroll-behavior: smooth —— 点了锚点后页面自己滑过去，同样是「不受控的运动」。
+ * 动画时长给 0.01ms 而不是 0：有些库在 animationend 事件里推进状态（例如
+ * 进入动画结束后才显示内容），duration: 0 在部分浏览器里不派发该事件，会把界面卡住。
+ * 除此之外任何地方都不许用 !important。 */
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }
