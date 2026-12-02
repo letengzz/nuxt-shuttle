@@ -163,6 +163,9 @@ export function renderPackageScripts(selection) {
   if (stylelintOn) {
     const glob = STYLE_GLOBS[pre] ?? '**/*.css';
     lines.push(`"lint:style": "stylelint \\"${glob}\\"",`);
+    // 只有检查没有修复的话，用户改一个缩进要照着报错手敲一遍。eslint 那边早就有
+    // `lint:fix`，这里对齐；`--fix` 仍然只改可自动修的规则（缩进/引号/顺序）。
+    lines.push(`"lint:style:fix": "stylelint \\"${glob}\\" --fix",`);
   }
   if (values.has('test')) {
     lines.push('"test": "vitest run",');
