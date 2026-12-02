@@ -141,7 +141,9 @@ export async function streamInit(event: H3Event, { selection }: { selection: Sel
 
   setResponseHeaders(event, {
     'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-cache, no-transform',
+    // no-cache 是 SSE 的老规矩（别让中间层直接回放旧流），no-store 与另外三个接口对齐：
+    // 一条进度流没有任何「可以留着以后用」的版本，缓存它只会让下一次初始化看到上一次的日志。
+    'cache-control': 'no-cache, no-store, no-transform',
     'connection': 'keep-alive',
     // 反向代理默认会缓冲响应体。缓冲会把「实时进度」变成「结束后一次性出现」，
     // 而那正好毁掉进度面板的全部意义。

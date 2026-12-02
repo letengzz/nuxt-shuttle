@@ -15,6 +15,11 @@ import { planSelection } from '../../utils/wizard/validate';
 export default defineEventHandler(async (event) => {
   assertWizardReadable(event);
 
+  // 契约要求四个 wizard 接口都声明 no-store：这里返回的是「即将删哪些文件、装哪些依赖」，
+  // 虽然现在是 dev-only + 本机回环，但没有理由让它停留在任何一层缓存里 —— 选择一变，
+  // 旧计划就是错的，而错得最像真的那种错误（同一份 URL、同一段时间）最难排查。
+  setResponseHeader(event, 'cache-control', 'no-store');
+
   // selection 为 {} 是合法的：全部取默认值。缺字段与传空对象是两回事。
   const selection = await readSelectionBody(event);
   const { plan, conflicts } = planSelection(selection);
