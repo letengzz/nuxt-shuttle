@@ -288,7 +288,20 @@ node scripts/run-gates.mjs
   只勾第三列 Stylelint 时只查 `**/*.css`。同一份 glob 也喂给 `lint:style:fix`（`stylelint --fix`），
   修与查不会各扫一批文件。这一项是「预处理器 × 工具开关」的交叉，
   矩阵枚举不到，由 selftest 的 B7 逐组合断言。
-- **SSG 在构建期没有请求 UA**：`@nuxtjs/device` 跑 `pnpm generate` 时只能拿 `device.defaultUserAgent`
+- **`lint:style` 必须带 `--config`，缩进走 `@stylistic/indentation`**：两个都是踩过的坑（2026-12 实测）。
+  ① 不显式指定配置时，stylelint 会给每个 glob 命中项**向上找**配置 —— 产物保留的
+  `scripts/templates/` 里有未渲染的配置模板，一旦被当成配置加载就是
+  `SyntaxError: Unexpected token '{'`，整条命令退 1，与样式写得对不对无关（`ignoreFiles` 挡不住：
+  解析发生在过滤之前）。② 核心的 `indentation` 规则自 stylelint 16 起已移除，改用
+  `@stylistic/stylelint-plugin`；插件按语法分命名空间，所以 Sass 用 `@stylistic/scss/indentation`、
+  Less 用 `@stylistic/less/indentation`、纯 CSS 用 `@stylistic/indentation`。
+  选了 Tailwind 时，`tailwind.css` 里的 `@theme` 与裸包名 `@import 'tailwindcss'` 由
+  该文件的 `overrides` 放行（只关 `at-rule-no-unknown` 与 `import-notation` 两条，其余规则与
+  `tokens.*` 照常）。B23 逐组合断言，含两处变异对照。
+- **`lint` 只检查应用代码**：`scripts/`（保留的引擎，其中 `templates/` 下是带花括号占位符的模板文件）
+  与 `shared/` 被 `ignores` 排除 —— 它们不是你的代码，扫进去只会得到一屏解析错误。这条成立的前提是
+  `@nuxt/eslint` 在 `nuxt.config.ts` 的 `modules` 里（勾 ESLint 时引擎会自动加），
+  `eslint.config.mjs` 第一行读的 `.nuxt/eslint.config.mjs` 就由它在 `nuxt prepare` 时生成。：`@nuxtjs/device` 跑 `pnpm generate` 时只能拿 `device.defaultUserAgent`
   （默认一台桌面 Chrome），所以移动端首屏会先渲染桌面布局、脚本就位后再闪成移动端。
   向导对「SSG + 设备检测」只给 warn（`device-x-ssg`）而不是阻断 —— 用 `<ClientOnly>` 包住依赖
   设备的分支就能消除闪烁；要按 UA 输出不同 HTML 则必须用 SSR / 混合模式。

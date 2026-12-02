@@ -1575,10 +1575,12 @@ function simulateInstalled(dir) {
     eq(minimal.sections['package.json'].SCRIPTS, '', '什么都不选时不该有脚本');
     // Stylus 故意不给 lint:style —— Stylelint 对它支持有限，生成了就是一堆误报
     includes(ctxOf({ engineering: [], lintTools: [], preprocessor: 'stylus' }).sections['package.json'].SCRIPTS, '', 'Stylus 无样式检查');
-    // 未选预处理器但单独开启 Stylelint：只查 .css，也要给脚本
+    // 未选预处理器但单独开启 Stylelint：只查 .css，也要给脚本。
+    // `--config` 不是可选项：不指定配置时 stylelint 会给每个命中文件向上找配置，
+    // 走进保留的 scripts/templates/ 就撞上未渲染的模板（B23 钉着这条）。
     includes(
       ctxOf({ lintTools: ['stylelint'], preprocessor: 'none' }).sections['package.json'].SCRIPTS,
-      '"lint:style": "stylelint \\"**/*.css\\""',
+      '"lint:style": "stylelint \\"**/*.css\\" --config stylelint.config.mjs"',
       '纯 CSS 的 lint:style',
     );
     // glob 必须覆盖**真实生成的那个文件**的扩展名，而不是「扩展名等于预处理器名」。
@@ -1601,7 +1603,8 @@ function simulateInstalled(dir) {
       assert(exts.includes(need), `${pre}：glob ${glob} 覆盖不到实际产物 ${styleFile}`);
       // 修复版必须与检查版用同一个 glob：两份 glob 分头写，迟早一条改了一条没改，
       // 于是 `lint:style:fix` 修的是一批文件、`lint:style` 查的是另一批。
-      const fixGlob = scripts.match(/"lint:style:fix": "stylelint \\"(.+?)\\" --fix"/)?.[1] ?? '';
+      // 修复脚本在 glob 之后可能还有 `--config ...`，`--fix` 不一定紧跟 glob。
+      const fixGlob = scripts.match(/"lint:style:fix": "stylelint \\"(.+?)\\"[^"]*--fix"/)?.[1] ?? '';
       eq(fixGlob, glob, `${pre}：lint:style:fix 的 glob 要与 lint:style 一致`);
     }
     // Stylus 不随预处理器自带 Stylelint（不支持是官方现状），此时连检查都不该有，
@@ -2167,6 +2170,107 @@ function simulateInstalled(dir) {
     eq(code, 0, `初始化退出码（${out.text('error')}）`);
     includes(readText(dir, 'nuxt.config.ts'), "'@nuxt/eslint'", '产物 nuxt.config.ts 的 modules 里要有 @nuxt/eslint');
     includes(readText(dir, 'eslint.config.mjs'), "ignores: ['scripts/**', 'shared/**']", '产物 eslint.config.mjs 要带 ignores');
+  });
+
+  g.check('B23 stylelint 的缩进规则用 @stylistic，且模板目录不会把 lint 带崩', async () => {
+    // 这一条覆盖的是「functionality 看起来有、跑起来必红」的四连击（2026-12-03 实测）：
+    //   ① 核心 `indentation` 规则自 stylelint 16 起已移除 —— 产物每个样式文件报一条
+    //      `Unknown rule indentation`，`lint:style` 无条件退 1；
+    //   ② 插件按语法分命名空间：Sass / Less 的生态配置给整个配置指定 customSyntax，
+    //      这时必须用 `@stylistic/scss/indentation` / `@stylistic/less/indentation`，
+    //      写不带命名空间的那个名字会得到「does not read a stylesheet parsed with this syntax」；
+    //   ③ glob 会命中保留的 `scripts/templates/**`，那里有**未渲染**的 stylelint 配置模板，
+    //      stylelint 给每个命中项向上找配置时会加载它，抛 `SyntaxError: Unexpected token '{'`；
+    //   ④ 修 ③ 时若在全局重开 `at-rule-no-unknown`，Sass 里的 `@each` 会被判成未知 at-rule。
+    // 四条都只在真产物里显形，矩阵与 A 组锚点都扫不到。
+    const template = readFileSync(
+      join(TEMPLATE_ROOT, 'scripts/templates/generated/stylelint.config.mjs'),
+      'utf8',
+    );
+
+    /** 返回问题清单：空数组才算这条配置能跑。 */
+    const audit = (text, devDeps, { preprocessor = 'none', atomic = 'none' } = {}) => {
+      const problems = [];
+      if (!/plugins: \['@stylistic\/stylelint-plugin'\]/.test(text)) problems.push('缺 plugins 声明');
+      if (!devDeps.includes('@stylistic/stylelint-plugin')) problems.push('devDeps 缺 @stylistic/stylelint-plugin');
+
+      const ns = preprocessor === 'sass' ? 'scss' : preprocessor === 'less' ? 'less' : '';
+      const rule = ns ? `'@stylistic/${ns}/indentation'` : "'@stylistic/indentation'";
+      if (!text.includes(`${rule}: 2,`)) problems.push(`缺缩进规则 ${rule}（默认 2 空格）`);
+      if (/^\s*indentation:/m.test(text)) problems.push('出现了 stylelint 16 已移除的核心 indentation 规则');
+
+      if (!text.includes("'scripts/**'")) problems.push('ignoreFiles 没排除 scripts/（模板目录会被一起扫）');
+
+      // Tailwind 的 `@theme` / 裸包名 `@import` 只在选了 Tailwind 时才需要放行，
+      // 而且必须是**文件级 overrides**：全局重开会把生态配置的放行清单一起丢掉。
+      if (atomic === 'tailwind') {
+        if (!/overrides: \[/.test(text)) problems.push('选了 Tailwind 却没有 overrides 块');
+        const key = preprocessor === 'sass' ? 'scss/at-rule-no-unknown' : 'at-rule-no-unknown';
+        if (!text.includes(`'${key}': null`)) problems.push(`Tailwind 覆盖块应关掉 ${key}`);
+        if (!text.includes("'import-notation': null")) problems.push('Tailwind 覆盖块应关掉 import-notation');
+      } else if (/^\s*overrides: \[/m.test(text)) {
+        problems.push('没选 Tailwind 却写了 overrides（会白白放宽别人的规则）');
+      }
+      return problems;
+    };
+
+    for (const preprocessor of ['none', 'sass', 'less']) {
+      for (const atomic of ['none', 'tailwind']) {
+        const label = `preprocessor=${preprocessor} / atomic=${atomic}`;
+        const ctx = ctxOf({ preprocessor, atomic, lintTools: ['stylelint'] });
+        const { text, missing } = renderTemplate(template, ctx.templateVars);
+        eq(missing, [], `${label}：模板占位符全部有声明`);
+        eq(audit(text, ctx.plan.devDeps, { preprocessor, atomic }), [], `${label}：配置应可跑`);
+
+        // 脚本必须显式 --config：否则 stylelint 会给每个命中文件向上找配置，
+        // 走进 scripts/templates/ 就撞上未渲染的模板（ignoreFiles 挡不住，解析发生在过滤之前）。
+        const scripts = ctx.sections['package.json'].SCRIPTS;
+        for (const name of ['lint:style', 'lint:style:fix']) {
+          const line = scripts.split('\n').find((row) => row.includes(`"${name}":`));
+          assert(Boolean(line), `${label}：应有 ${name} 脚本`);
+          includes(line, '--config stylelint.config.mjs', `${label}：${name} 必须显式 --config`);
+        }
+      }
+    }
+
+    // 变异对照一：把三个候选的 @stylistic 插件摘掉 → 审计必须报出来（证明在比 devDeps）。
+    const stripped = {
+      ...OPTIONS,
+      groups: OPTIONS.groups.map((grp) => ({
+        ...grp,
+        // 三个候选都会生成 stylelint.config.mjs（sass / less 自带、第三列开关单独勾），
+        // 所以变异要把三处一起摘掉，只摘一处会被另一处补齐而看不出效果。
+        options: grp.options.map((opt) => (['sass', 'less', 'stylelint'].includes(opt.value)
+          ? { ...opt, devDeps: (opt.devDeps ?? []).filter((d) => d !== '@stylistic/stylelint-plugin') }
+          : opt)),
+      })),
+    };
+    const strippedCtx = {
+      plan: buildPlan(stripped, { selection: normalizeSelection(stripped, { preprocessor: 'less', lintTools: ['stylelint'] }) }),
+    };
+    const strippedRendered = renderTemplate(template, buildTemplateVars(
+      normalizeSelection(stripped, { preprocessor: 'less', lintTools: ['stylelint'] }),
+      strippedCtx.plan,
+    ));
+    assert(
+      audit(strippedRendered.text, strippedCtx.plan.devDeps, { preprocessor: 'less' }).length > 0,
+      '变异：摘掉插件后审计必须报红',
+    );
+
+    // 变异对照二：把规则名换回已被移除的核心名 → 审计必须报出来。
+    const reverted = template.replace('{{stylelintIndentRule}}', 'indentation: 2,');
+    assert(
+      audit(renderTemplate(reverted, ctxOf({ preprocessor: 'none', lintTools: ['stylelint'] }).templateVars).text, ['@stylistic/stylelint-plugin'])
+        .some((p) => p.includes('已移除')),
+      '变异：把规则名换回 indentation 后必须报红',
+    );
+
+    // 真引擎跑一遍：产物 package.json 与配置文件都得带上上面这些。
+    const dir = freshRepo('b23');
+    const { code, out } = await initRepo(dir, { ui: 'none', preprocessor: 'less', atomic: 'tailwind', lintTools: ['stylelint'] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    includes(readText(dir, 'package.json'), '--config stylelint.config.mjs', '产物 lint:style 要带 --config');
+    includes(readText(dir, 'stylelint.config.mjs'), "'@stylistic/less/indentation': 2", '产物配置要用 less 命名空间的缩进规则');
   });
 }
 
