@@ -97,11 +97,18 @@ async function sweepTempDirs(): Promise<void> {
  *
  * 为什么不能直接 `chunk.split('\n')`：一个 JSON 行完全可能被 TCP 分片切成两半，
  * 那样会解析出两个残缺对象，前端拿到的是「日志乱码」而不是报错 —— 极难定位。
+ *
+ * 为什么调用方必须先 `setEncoding('utf8')`：管道的分块是按**字节**切的，一个汉字的
+ * 三个字节完全可能横跨两块。逐块 `String(chunk)` 会在切点各吐一个 U+FFFD，进度面板
+ * 就把「安装中：依赖」显示成「安装\uFFFD\uFFFD\uFFFD：依赖」—— 引擎日志全是中文，
+ * 装到一半必然踩到。`setEncoding` 让 Readable 内部用 StringDecoder 攒住不完整的字节，
+ * 切点再也不会落在字符中间。（`scripts/lib/proc.mjs` 的同一类问题已由 A24 钉过，
+ * 这是它的第二份副本，A27 钉着。）
  */
-function lineReader(onLine: (line: string) => void): (chunk: unknown) => void {
+function lineReader(onLine: (line: string) => void): (chunk: string) => void {
   let buffer = '';
-  return (chunk: unknown) => {
-    buffer += String(chunk);
+  return (chunk: string) => {
+    buffer += chunk;
     for (let index = buffer.indexOf('\n'); index !== -1; index = buffer.indexOf('\n')) {
       onLine(buffer.slice(0, index));
       buffer = buffer.slice(index + 1);
@@ -180,6 +187,10 @@ export async function streamInit(event: H3Event, { selection }: { selection: Sel
     if (trimmed) send({ type: 'log', level: 'error', line: trimmed });
   });
 
+  // 先声明编码、再挂 reader：这样 data 事件给出的字符串一定是完整字符，
+  // 不会在多字节字符的中间裂开（见 lineReader 的注释；A27 钉着这条顺序）。
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.setEncoding('utf8');
   child.stdout?.on('data', stdoutReader);
   child.stderr?.on('data', stderrReader);
 
