@@ -1022,6 +1022,17 @@
         ]
       },
       "message": "Prettier 已开启：格式类规则（缩进/引号/分号/行宽）由它接管。同时开启 ESLint 时，eslint-config-prettier 会关闭 ESLint 里的同类规则，因此「ESLint · 缩进/引号/分号」三张规则卡不会生效。"
+    },
+    {
+      "id": "arco-x-color-mode",
+      "level": "warn",
+      "when": {
+        "ui": "arco",
+        "modules": [
+          "color-mode"
+        ]
+      },
+      "message": "两个暗色机制不会自动联动：Color Mode 只往 <html> 上挂 .dark / .light 类（本模板的 dark.css 与 tokens.* 就吃这个类），而 Arco 的暗色主题由 body[arco-theme='dark'] 这个属性驱动（见 @arco-design/web-vue/dist/arco.css）。结果是一半界面变深、Arco 的按钮与表格仍然是亮的，而且不报任何错。出路：初始化后在 app/plugins 里加一个 watcher，把 useColorMode().value 同步成 document.body.setAttribute('arco-theme', value === 'dark' ? 'dark' : 'light')；或者二选一 —— 只用 Arco 自己的暗色开关，或换掉 Arco 用 Nuxt UI（它自带 color-mode 集成）。不改的后果是暗色模式看起来「只生效一半」，用户多半会当成样式 bug 报给你。"
     }
   ]
 }

@@ -1521,6 +1521,18 @@ async function runInit(root, args, out) {
     },
   });
 
+  // 选项之间的 warn / info 提示（「这两个一起选能跑但有代价」）在向导里由 ConflictHint
+  // 展示，CLI 这边原先完全看不到 —— 于是同一个选择，界面上有人提醒、命令行里无人告知。
+  // 「界面上能做的事，命令行必须能做」是这条流水线的纪律，这里补上输出。
+  // block 级不在此列：`resolvePlan` 遇到它们已经直接抛错，根本走不到这里。
+  for (const item of ctx.conflicts ?? []) {
+    const tag = item.level === 'warn' ? '注意' : '说明';
+    out.emit({
+      type: 'note',
+      message: `${tag}（${item.level}${item.rule ? ` · ${item.rule}` : ''}）：${item.message}`,
+    });
+  }
+
   // 模板预检放在「计划之后、动手之前」：这一段的失败必须做到仓库逐字节不变，
   // 否则用户面对的是一个删了一半的仓库，而他还什么都没做错
   const problems = preflightTemplates(root, ctx);
