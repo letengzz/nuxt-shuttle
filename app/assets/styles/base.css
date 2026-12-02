@@ -110,7 +110,9 @@ button:hover:not(:disabled) {
 button[data-primary] {
   background: var(--brand-600);
   border-color: var(--brand-600);
-  color: #fff;
+  /* 不用 #fff：白字在 #00c16a 上只有 2.38:1，正文级文字读不清（AA 要 4.5:1）。
+   * --on-brand 是配套的深绿前景，6.99:1，由 selftest B18 按 WCAG 公式复核。 */
+  color: var(--on-brand);
 }
 
 button:disabled {
