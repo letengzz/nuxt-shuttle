@@ -417,6 +417,13 @@ function checkHandwritten(ctx) {
     return { ok: false, detail: `手写区缺少 ${JSON.stringify(missingAnchors)}，模板承诺的基线配置被删了` };
   }
 
+  // 手写区按定义就归用户，后续的比对只在「初始化刚跑完」那一刻有意义。
+  // 一旦你在这里改了东西，本项会一直红 —— 与其让人用「删快照」这种破坏回滚能力的
+  // 办法绕过，不如给一个显式的跳过开关（跳过不计入通过，汇总行会单独报）。
+  if (ctx.skipHandwritten) {
+    return { skip: true, detail: '--skip-handwritten：只核对锚点，不与快照比对' };
+  }
+
   // 判据 b（独立证据优先）：与初始化前的快照逐字节比对
   const snapshotDir = latestSnapshotDir(ctx.root);
   if (snapshotDir) {
@@ -424,7 +431,12 @@ function checkHandwritten(ctx) {
     if (existsSync(from)) {
       const before = blankSections(readFileSync(from, 'utf8'), NUXT_CONFIG);
       if (before !== blanked) {
-        return { ok: false, detail: `与快照 ${BACKUP_DIR}/${snapshotDir.split(/[\\/]/).pop()}/ 的手写区不一致` };
+        return {
+          ok: false,
+          detail: `与快照 ${BACKUP_DIR}/${snapshotDir.split(/[\\/]/).pop()}/ 的手写区不一致；`
+            + '若这是你自己的改动，那是预期内的 —— 引擎只写 marker 区间，手写区归你，'
+            + '加 --skip-handwritten 重跑即可（跳过不算失败）',
+        };
       }
       return { ok: true, detail: `与快照逐字节一致（${blanked.split('\n').length} 行）` };
     }
@@ -619,6 +631,7 @@ export async function runVerify(root, options = {}) {
     pkg: null,
     skipInstall: Boolean(options.skipInstall),
     fast: Boolean(options.fast),
+    skipHandwritten: Boolean(options.skipHandwritten),
     typecheckTimeoutMs: options.typecheckTimeoutMs ?? TYPECHECK_TIMEOUT_MS,
     depsMissing: false,
     wizardLeft: 0,
@@ -693,6 +706,7 @@ function printHelp() {
     '用法：node scripts/verify.mjs [选项]',
     '',
     '  --fast             跳过第 12 项（类型检查，最慢的一项）',
+    '  --skip-handwritten 跳过第 9 项与快照/哈希的比对（手写区归你，锚点仍会核对）',
     '  --typecheck-timeout <秒>  第 12 项的超时（默认 300，范围 30～3600）',
     '  --json-lines       每行输出一条 JSON 事件',
     '  --root <dir>       指定仓库根目录（缺省为当前工作目录）',
@@ -703,11 +717,12 @@ function printHelp() {
 }
 
 export function parseArgs(argv) {
-  const out = { fast: false, jsonLines: false, root: null, typecheckTimeoutMs: null, help: false };
+  const out = { fast: false, jsonLines: false, skipHandwritten: false, root: null, typecheckTimeoutMs: null, help: false };
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === '--help' || token === '-h') out.help = true;
     else if (token === '--fast') out.fast = true;
+    else if (token === '--skip-handwritten') out.skipHandwritten = true;
     else if (token === '--json-lines') out.jsonLines = true;
     else if (token === '--typecheck-timeout') {
       const value = argv[index + 1];
@@ -739,6 +754,7 @@ export async function runCli(argv) {
   return runVerify(args.root ?? process.cwd(), {
     fast: args.fast,
     jsonLines: args.jsonLines,
+    skipHandwritten: args.skipHandwritten,
     ...(args.typecheckTimeoutMs ? { typecheckTimeoutMs: args.typecheckTimeoutMs } : {}),
   });
 }
