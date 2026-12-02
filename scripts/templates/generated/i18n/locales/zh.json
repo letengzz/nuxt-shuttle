@@ -1,7 +1,7 @@
 {
   "app": {
-    "title": "Nuxt Shuttle",
-    "description": "一个 Nuxt 起步模板"
+    "title": "我的应用",
+    "description": "一个 Nuxt 起步项目"
   },
   "nav": {
     "home": "首页",

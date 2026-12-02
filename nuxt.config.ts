@@ -41,7 +41,7 @@ export default defineNuxtConfig({
   // >>> TEMPLATE:RUNTIME
   runtimeConfig: {
     public: {
-      appName: 'Nuxt Shuttle',
+      appName: '我的应用',
     },
   },
   // <<< TEMPLATE:RUNTIME
@@ -60,7 +60,10 @@ export default defineNuxtConfig({
   app: {
     head: {
       htmlAttrs: { lang: 'zh-CN' },
-      title: 'Nuxt Shuttle',
+      // 这里是**产物**的默认标题，所以用中性名字，不写模板品牌 ——
+      // 初始化后它原样留在你的仓库里，该由你改成自己的站点名。
+      // 引导期两个向导页用 useHead 覆盖自己的标题，不受这行影响。
+      title: '我的应用',
       meta: [
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
       ],

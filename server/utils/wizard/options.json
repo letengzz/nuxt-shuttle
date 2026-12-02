@@ -535,7 +535,7 @@
           ],
           "files": [],
           "css": [],
-          "config": "site: {\n  // @nuxtjs/seo 需要一个**绝对** URL 才能生成 sitemap 与 canonical，\n  // 部署前把这里改成真实域名，否则 sitemap 里会是一串 example.com。\n  url: 'https://example.com',\n  name: 'Nuxt Shuttle',\n},"
+          "config": "site: {\n  // @nuxtjs/seo 需要一个**绝对** URL 才能生成 sitemap 与 canonical，\n  // 部署前把这两行改成真实域名与站点名，否则 sitemap 里会是一串 example.com。\n  url: 'https://example.com',\n  name: '我的应用',\n},"
         }
       ]
     },

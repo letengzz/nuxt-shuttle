@@ -8,7 +8,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: nuxt-shuttle:local
+    # 刻意不写 `image:`：写死一个名字就会把模板的项目名带进你的产物，
+    # 而 compose 默认按「目录名-service」给构建出的镜像打标签（例如 mysite-app），
+    # 跟着你的仓库目录走。真要固定标签，取消下一行注释并改成自己的名字。
+    # image: my-app:local
     restart: unless-stopped
     ports:
       - '3000:3000'

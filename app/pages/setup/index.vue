@@ -34,6 +34,13 @@ const wizard = useWizard();
 const { state, blockedFor, blockConflicts, warnConflicts, infoConflicts, canStart, canPreview } = wizard;
 
 /**
+ * 这一页的标题由自己做主，不继承 nuxt.config.ts 手写区的 `app.head.title`。
+ * 那行是**产物**的默认标题（中性名字，避免把模板品牌留在用户仓库里），
+ * 而引导期这两个页面属于模板自己，标签页该说清「这是初始化向导」。
+ */
+useHead({ title: 'Nuxt Shuttle · 初始化' });
+
+/**
  * 「该去进度页了」—— 判据取 /api/wizard/status 的原样结果，不取本地 status。
  *
  * 为什么不用 `state.status`：候选清单读取失败时它也会变成 'failed'（见 useWizard.load），

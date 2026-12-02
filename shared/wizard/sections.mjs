@@ -85,7 +85,7 @@ const TYPESCRIPT_DEFAULT = 'typescript: {},';
 const RUNTIME_SECTION = [
   'runtimeConfig: {',
   '  public: {',
-  "    appName: 'Nuxt Shuttle',",
+  "    appName: '我的应用',",
   '  },',
   '},',
 ].join('\n');

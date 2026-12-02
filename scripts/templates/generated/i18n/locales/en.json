@@ -1,7 +1,7 @@
 {
   "app": {
-    "title": "Nuxt Shuttle",
-    "description": "A Nuxt starter template"
+    "title": "My App",
+    "description": "A Nuxt starter project"
   },
   "nav": {
     "home": "Home",
