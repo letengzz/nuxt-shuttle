@@ -40,8 +40,11 @@ export const PACKAGE_SECTIONS = ['SCRIPTS'];
  */
 export const WORKSPACE_SECTIONS = ['ALLOW_BUILDS'];
 
-/** 样式入口槽位顺序：① 原子化 base → ② tokens → ③ base → ④ UI 组件库 */
-const SLOT_ORDER = { base: 0, tokens: 1, 'base-css': 2, ui: 3 };
+/** 样式入口槽位顺序：① 原子化 base → ② tokens → ③ base → ④ UI 组件库
+ *
+ * 导出给自测用：候选里写错槽位名会落到 rank 99（排到最后），只在产物里表现为
+ * 「样式顺序怪怪的」。B16 拿这份表逐项核对候选声明。 */
+export const SLOT_ORDER = { base: 0, tokens: 1, 'base-css': 2, ui: 3 };
 
 /** 允许的包管理器（选项的价值来自「有人真的会用」，不做四套 install 分支） */
 export const LOCKFILES = ['pnpm', 'npm'];

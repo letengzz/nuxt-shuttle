@@ -69,8 +69,10 @@ export const KEEP_FILES = [
   'shared/wizard/baseline.mjs',
   'shared/wizard/whitelist.mjs',
   'shared/wizard/types.ts',
-  // 样式基线（初始化后仍然是产物的一部分）
-  'app/assets/styles/tokens.css',
+  // 样式基线（初始化后仍然是产物的一部分）。
+  // tokens.* 不在这里：四个变体是「四选一」的生成文件，由 preprocessor 候选
+  // 各自声明 —— 把 tokens.css 写进保留清单会让「选了 Sass 的产物里还躺着一份
+  // 没人引用的 tokens.css」，改它没有任何效果（selftest B2 钉着这条）。
   'app/assets/styles/base.css',
   // 配置文件
   'nuxt.config.ts',

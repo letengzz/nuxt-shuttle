@@ -153,7 +153,9 @@
           "deps": [],
           "devDeps": [],
           "modules": [],
-          "files": [],
+          "files": [
+            "app/assets/styles/tokens.css"
+          ],
           "css": [
             {
               "path": "~/assets/styles/tokens.css",
@@ -536,6 +538,28 @@
           "files": [],
           "css": [],
           "config": "site: {\n  // @nuxtjs/seo 需要一个**绝对** URL 才能生成 sitemap 与 canonical，\n  // 部署前把这两行改成真实域名与站点名，否则 sitemap 里会是一串 example.com。\n  url: 'https://example.com',\n  name: '我的应用',\n},"
+        },
+        {
+          "value": "color-mode",
+          "label": "Color Mode 明暗主题",
+          "desc": "按系统偏好或用户选择，在 <html> 上挂 .dark / .light 类",
+          "note": "@nuxtjs/color-mode + app/assets/styles/dark.css（.dark 下的语义令牌覆盖）",
+          "deps": [
+            "@nuxtjs/color-mode"
+          ],
+          "devDeps": [],
+          "modules": [
+            "@nuxtjs/color-mode"
+          ],
+          "files": [
+            "app/assets/styles/dark.css"
+          ],
+          "css": [
+            {
+              "path": "~/assets/styles/dark.css",
+              "slot": "base-css"
+            }
+          ]
         }
       ]
     },
@@ -858,6 +882,17 @@
         "atomic": "unocss"
       },
       "message": "Nuxt UI 基于 Tailwind CSS，与 UnoCSS 同时使用会出现两套工具类解析器互相覆盖，构建产物里的类名归属不可预测。出路：把原子化框架改为「Tailwind CSS」（Nuxt UI 本就自带它）或改为「不使用」；如果你只是想要 Attributify 这类 UnoCSS 特性，请放弃 Nuxt UI、改用 Element Plus / Ant Design Vue。不改的后果是样式时对时错，且报错位置随机。"
+    },
+    {
+      "id": "nuxt-ui-x-color-mode",
+      "level": "warn",
+      "when": {
+        "ui": "nuxt-ui",
+        "modules": [
+          "color-mode"
+        ]
+      },
+      "message": "Nuxt UI 自己就依赖 @nuxtjs/color-mode（它的 useColorMode 与 dark: 变体都来自那里），再单独勾一次等于把同一个模块声明两遍，依赖清单里会出现两条指向同一能力的来源。出路：去掉「Color Mode 明暗主题」这一项 —— Nuxt UI 已经提供 useColorMode 和 .dark 类，app/assets/styles/dark.css 也就多余了（需要暗色令牌时自己挑一个颜色库配套的方案）；如果你确实不用 Nuxt UI 的主题系统，就把 UI 框架换掉再加这一项。不改的后果不是立刻报错，而是 Nuxt UI 升级时两个 color-mode 版本可能错位，排查成本高于收益。"
     },
     {
       "id": "vuetify-x-tailwind",

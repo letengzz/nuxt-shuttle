@@ -18,6 +18,9 @@ brand-500 = #00dc82
 brand-600 = #00c16a
 brand-700 = #007f45
 
+// 主色之上的前景色（主按钮文字）：白字在 #00c16a 上只有 2.38:1，这个深绿是 6.99:1。
+on-brand = #04240f
+
 // --- 语义色（浅色）-------------------------------------------------------
 bg = #ffffff
 bg-subtle = #f8fafc
@@ -53,6 +56,7 @@ ease = cubic-bezier(0.16, 1, 0.3, 1)
   --brand-500: #00dc82
   --brand-600: #00c16a
   --brand-700: #007f45
+  --on-brand: #04240f
 
   --bg: #ffffff
   --bg-subtle: #f8fafc
@@ -84,8 +88,11 @@ ease = cubic-bezier(0.16, 1, 0.3, 1)
 }
 
 // 暗色适配只在这一处覆盖语义名。
+// 暗色适配：`:root:not(.light)` 让「跟随系统」与 Color Mode 的显式浅色选择共存
+// （.light 由 @nuxtjs/color-mode 挂在 <html> 上；没选它的项目永远不会有这个类）。
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not(.light) {
+    color-scheme: dark
     --bg: #0b1120
     --bg-subtle: #111827
     --fg: #e2e8f0

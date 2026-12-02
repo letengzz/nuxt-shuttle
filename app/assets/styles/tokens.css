@@ -18,6 +18,11 @@
   --brand-600: #00c16a;
   --brand-700: #007f45;
 
+  /* 主色之上的前景色（主按钮文字）。必须与 --brand-600 拉开对比度：
+   * 白字在 #00c16a 上只有 2.38:1，低于 AA 的 4.5:1；这个深绿是 6.99:1。
+   * 换品牌色时一起算一遍，selftest B18 会按 WCAG 公式复核。 */
+  --on-brand: #04240f;
+
   /* 语义色 */
   --bg: #ffffff;
   --bg-subtle: #f8fafc;
@@ -53,9 +58,17 @@
 }
 
 /* 暗色适配只在这一处覆盖语义名。因为全站只引用语义名，
- * 所以暗色模式只需要维护这一个地方。 */
+ * 所以「跟随系统」这条路只需要维护这一个地方。
+ *
+ * 选择器是 `:root:not(.light)` 而不是 `:root`：选了 Color Mode 的项目会在
+ * <html> 上挂 .light 类（用户显式选浅色、而系统是深色时）。少了这个排除，
+ * 媒体查询会把用户的浅色选择又压回深色。没选 Color Mode 的项目永远不会有
+ * .light 类，所以这条守卫对它们是空操作 —— 同一份文件能同时服务两种项目。
+ *
+ * 手动切深色那条路（.dark 类）的令牌在 app/assets/styles/dark.css，两处必须一致。 */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not(.light) {
+    color-scheme: dark;
     --bg: #0b1120;
     --bg-subtle: #111827;
     --fg: #e2e8f0;
