@@ -196,9 +196,17 @@ node scripts/verify.mjs                                  # 12 项产物复核
 node scripts/verify.mjs --skip-handwritten                # 你自己改过 nuxt.config.ts 手写区时用（第 9 项跳过，仍核对锚点）
 node scripts/verify.mjs --typecheck-timeout 600           # 冷缓存机器上放宽第 12 项（默认 300 秒，范围 30～3600）
 node scripts/selftest.mjs                                # 引擎自测（含变异测试）
+node scripts/selftest.mjs --clean-sandbox                # 顺手回收旧的沙箱目录（默认永不删除，见下）
 node scripts/matrix.mjs --dry-run-all                    # 224 种有效组合全矩阵（名义 288，阻断 64）
 node scripts/run-gates.mjs --list                        # 打印门禁清单
 ```
+
+第 11 项（依赖已安装）在 `--skip-install` 的产物上会**跳过**而不是报红：依赖是你在初始化
+之后自己装的，此刻还没装属预期。判据是小票里的 `installed` 字段 —— 等到你真的装齐了再跑一次，
+它会转成通过（「装过了却没有」才报红）。`--skip-install` 这个开关本身不用再带，引擎的阶段 5 会自己传。
+
+自测沙箱固定在系统临时目录的 `nuxt-init-selftest/`，**默认永不删除**（受限环境里递归删除会挂住），
+代价是它会一直长。要回收就跑一次 `--clean-sandbox`：它只删根下一层的 `run-*`，保留本次运行的目录。
 
 七条门禁分两类，**跑法不同**：
 
@@ -271,6 +279,10 @@ node scripts/run-gates.mjs
   `routeRules`）。注意这段在 marker 区间里、按定义归引擎，所以改完之后
   `node scripts/init.mjs --check` 会把它算成一项漂移 —— 那是预期内的，不是初始化失败；
   `verify` 的第 9 项只比对 marker 之外的手写区，不受影响。
+- **`lint:style` 的 glob 跟着预处理器走**：Sass / Less 自带 Stylelint（分别是
+  `**/*.{css,scss,sass}` 与 `**/*.{css,less}`，覆盖它们真正写出的文件），Stylus 不支持因而不生成；
+  只勾第三列 Stylelint 时只查 `**/*.css`。这一项是「预处理器 × 工具开关」的交叉，
+  矩阵枚举不到，由 selftest 的 B7 逐组合断言。
 
 ## License
 

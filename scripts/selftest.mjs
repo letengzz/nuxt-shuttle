@@ -72,7 +72,7 @@ import { KEEP_FILES, WIZARD_FILES, isKeptPath } from '../shared/wizard/whitelist
 import { runCli as engineCli, internals as engineInternals, parseArgs as engineParseArgs, safeJoin } from './init.mjs';
 import { enumerate, parseArgs as matrixParseArgs, scan as scanMatrix } from './matrix.mjs';
 import { lineReader } from './lib/proc.mjs';
-import { capturingEmitter, ensureDir, exists, makeRepo, readText, runDir, writeJson } from './lib/sandbox.mjs';
+import { capturingEmitter, cleanSandbox, ensureDir, exists, makeRepo, readText, runDir, sandboxRoot, writeJson } from './lib/sandbox.mjs';
 import { checkRequires, exitCodeFor, formatState, internals as gatesInternals, parseCommand } from './run-gates.mjs';
 import { parseArgs as verifyParseArgs, runVerify } from './verify.mjs';
 
@@ -1573,6 +1573,25 @@ function simulateInstalled(dir) {
       '"lint:style": "stylelint \\"**/*.css\\""',
       '纯 CSS 的 lint:style',
     );
+    // glob 必须覆盖**真实生成的那个文件**的扩展名，而不是「扩展名等于预处理器名」。
+    // 早先 sass 取 `**/*.{css,sass}`，而产物是 tokens.scss —— 装了
+    // stylelint-config-standard-scss 却一条 scss 都不扫。这里用 plan 里实际声明的
+    // 样式文件反查扩展名，改错 glob 会直接红（不写死字符串，省得以后加语言再漏）。
+    for (const pre of ['sass', 'less']) {
+      const styleCtx = ctxOf({ engineering: [], lintTools: [], preprocessor: pre });
+      const styleFile = styleCtx.plan.generatedFiles.find((f) => /^app\/assets\/styles\/tokens\./.test(f));
+      assert(Boolean(styleFile), `${pre}：plan 里应当有 tokens.* 样式文件`);
+      const scripts = styleCtx.sections['package.json'].SCRIPTS;
+      const glob = scripts.match(/stylelint \\"(.+?)\\"/)?.[1] ?? '';
+      assert(Boolean(glob), `${pre}：应当生成 lint:style 的 glob`);
+      // 花括号形式 `**/*.{css,scss,sass}`：逐个扩展名比对，别用 includes('.scss') ——
+      // 花括号里写的是 `scss` 而不是 `.scss`，那个判据会假红。
+      const exts = (glob.match(/\{([^}]+)\}/)?.[1] ?? glob.split('.').pop())
+        .split(',')
+        .map((item) => item.trim().replace(/^\./, ''));
+      const need = styleFile.split('.').pop();
+      assert(exts.includes(need), `${pre}：glob ${glob} 覆盖不到实际产物 ${styleFile}`);
+    }
     // Prettier 关闭时由 ESLint 的格式规则接管：规则卡的取值必须进 buildTemplateVars，
     // 且真实模板渲染后不含 prettier —— import 行与 withNuxt 实参都由占位符收敛。
     const noPrettierVars = buildTemplateVars(
@@ -2533,6 +2552,45 @@ function simulateInstalled(dir) {
     includes(out.text(), '引导器残留 0', '汇总行');
   });
 
+  g.check('F7b verify：--skip-install 的产物，从命令行再跑一次也不把第 11 项判红', async () => {
+    const dir = freshRepo('f7b');
+    await initRepo(dir, { ui: 'element-plus', preprocessor: 'sass' });
+    // 不带 skipInstall —— 用户按 README 敲 `node scripts/verify.mjs` 走的就是这条路径，
+    // 而引擎阶段 5 传下来的 skipInstall 此时并不存在。
+    const out = capturingEmitter();
+    eq(await runVerify(dir, { fast: true, out }), 0, `verify 退出码（${out.text('error')}）`);
+    includes(out.text(), 'SKIP 11', '第 11 项应跳过而不是失败');
+    includes(out.text(), 'installed=false', '跳过原因要点名小票里的字段');
+
+    // 变异对照：把小票拨成「装过了」，而 node_modules 里什么都没有 → 必须回到 FAIL。
+    // 没有这一半，上面那条断言就等于「第 11 项永不报红」的橡皮图章。
+    const config = JSON.parse(readText(dir, 'template.config.json'));
+    config.installed = true;
+    writeText(dir, 'template.config.json', `${JSON.stringify(config, null, 2)}\n`);
+    const mutated = capturingEmitter();
+    eq(await runVerify(dir, { fast: true, out: mutated }), 1, 'installed=true 时依赖缺失必须报红');
+    includes(mutated.text(), 'FAIL 11', '第 11 项失败');
+    assert(!mutated.text().includes('SKIP 11'), '装过的仓库不该再跳过第 11 项');
+
+    // 第三态：小票说「跳过了安装」，但用户真的补装了 → 必须回到 PASS。
+    // 「跳过」只该描述「本来就该没有」，不该变成「从此这一项永不校验」。
+    config.installed = false;
+    writeText(dir, 'template.config.json', `${JSON.stringify(config, null, 2)}\n`);
+    const pkg = JSON.parse(readText(dir, 'package.json'));
+    pkg.dependencies ??= {};
+    pkg.devDependencies ??= {};
+    for (const name of config.plan.deps ?? []) pkg.dependencies[name] ??= '^0.0.0';
+    for (const name of config.plan.devDeps ?? []) pkg.devDependencies[name] ??= '^0.0.0';
+    writeText(dir, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+    for (const name of [...(config.plan.deps ?? []), ...(config.plan.devDeps ?? []), 'nuxt']) {
+      writeText(join(dir, 'node_modules', name), 'package.json', `{"name":"${name}"}`);
+    }
+    const filled = capturingEmitter();
+    eq(await runVerify(dir, { fast: true, out: filled }), 0, '补装之后应当通过');
+    includes(filled.text(), 'PASS 11', '第 11 项通过');
+    includes(filled.text(), '现已补齐', '通过时也要说清小票里记的是「跳过了安装」');
+  });
+
   g.check('F8 verify：缺 template.config.json → 仅第 1 项失败，其余跳过', async () => {
     const dir = freshRepo('f8');
     const out = capturingEmitter();
@@ -2696,6 +2754,32 @@ function simulateInstalled(dir) {
     includes(readme, '`TEMPLATE:RENDER` 区间内', '已知边界要指明渲染模式所在的 marker 区间');
     includes(readme, '算成一项漂移', '要说清改完 marker 区间后 --check 会报漂移（预期内）');
   });
+
+  g.check('F18 --clean-sandbox 只删 run-* 并保留本次目录', async () => {
+    // 沙箱默认永不删除（受限环境里 rmSync 会挂住），清理必须是显式、收敛、可拒绝的动作。
+    // 这条断言盯的就是「收敛」：只删根下一层的 run-*，其余一概不碰。
+    const root = join(RUN_DIR, 'sandbox-clean', 'nuxt-init-selftest');
+    writeText(join(root, 'run-old'), 'x.txt', 'x'.repeat(1024));
+    ensureDir(join(root, 'run-keep'));
+    ensureDir(join(root, 'not-a-run'));
+
+    // 防护 ①：根目录名不是 nuxt-init-selftest 就整体拒绝（挡住手滑的 root 参数）
+    let refused = '';
+    try {
+      cleanSandbox({ root: join(RUN_DIR, 'sandbox-clean') });
+    } catch (err) {
+      refused = err.message;
+    }
+    includes(refused, 'nuxt-init-selftest', '根目录名不对时必须拒绝');
+    assert(exists(root, 'run-old'), '被拒绝时一个目录都不许删');
+
+    const result = cleanSandbox({ root, keep: ['run-keep'] });
+    eq(result.removed, ['run-old'], '只删 run-*，且跳过 keep 里的目录');
+    assert(result.bytes >= 1024, `要报出释放的字节数（实际 ${result.bytes}）`);
+    assert(!exists(root, 'run-old'), 'run-old 应被删掉');
+    assert(exists(root, 'run-keep'), '本次运行的目录必须保留（失败时要进去看）');
+    assert(exists(root, 'not-a-run'), '非 run-* 目录不在清理范围');
+  });
 }
 
 /* ================================================================== *
@@ -2788,6 +2872,15 @@ function simulateInstalled(dir) {
     eq(combos.length, expected, '组合数');
     eq(combos.length, 288, '名义组合数（与文档一致）');
     eq(new Set(combos.map((c) => describeSelection(OPTIONS, normalizeSelection(OPTIONS, c)))).size, 288, '组合应当互不相同');
+
+    // 门禁清单里写的组合数也是「文档事实」：ui 组加一个候选后，gates.json 的 why 还写着
+    // 「240 个组合」——它不是错别字，而是一条本该帮后来者判断「矩阵扫得全不全」的说明
+    // 变成了误导。这里把它跟上面算出来的数字钉在一起，加候选时忘改就会红。
+    const gates = JSON.parse(readFileSync(join(TEMPLATE_ROOT, gatesInternals.GATES_FILE), 'utf8'));
+    const matrixWhy = gates.gates.find((gate) => gate.id === 'matrix')?.why ?? '';
+    const mentioned = matrixWhy.match(/(\d+)\s*个组合/);
+    assert(Boolean(mentioned), 'gates.json 的 matrix.why 应当写明组合数（`N 个组合`）');
+    eq(Number(mentioned[1]), combos.length, 'gates.json 里写的组合数');
   });
 
   g.check('G2 全矩阵扫描：224 有效 / 64 阻断 / 0 失败', async () => {
@@ -2945,6 +3038,7 @@ function printHelp() {
     '  --only <ID>     只跑编号匹配的断言（可重复；精确到编号，如 --only F2 不会命中 F16）',
     '  --rules         只跑冲突规则组（等价于 --group R）',
     '  --list          列出分组与断言名，不执行',
+    '  --clean-sandbox 先清掉沙箱里旧的 run-* 目录（保留本次运行的），再跑测',
     '  -h, --help      显示本帮助',
     '',
     `沙箱目录：${RUN_DIR}`,
@@ -2953,11 +3047,12 @@ function printHelp() {
 }
 
 export function parseArgs(argv) {
-  const out = { groups: [], only: [], list: false, help: false };
+  const out = { groups: [], only: [], list: false, cleanSandbox: false, help: false };
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === '--help' || token === '-h') out.help = true;
     else if (token === '--list') out.list = true;
+    else if (token === '--clean-sandbox') out.cleanSandbox = true;
     else if (token === '--rules') out.groups.push('R');
     else if (token === '--only') {
       const value = argv[index + 1];
@@ -2985,6 +3080,21 @@ export async function runSelftest(argv) {
   if (args.help) {
     printHelp();
     return 0;
+  }
+  if (args.cleanSandbox) {
+    // 显式开关：默认路径一个目录都不删（理由见 sandbox.mjs 文件头 ②）。
+    // 保留本次运行的目录 —— 下面万一条断言失败，人还得进去看被改坏的那个仓库。
+    try {
+      const { removed, bytes } = cleanSandbox({ root: sandboxRoot(), keep: [RUN_DIR] });
+      process.stdout.write(
+        removed.length
+          ? `已清理 ${removed.length} 个旧沙箱目录，释放约 ${(bytes / 1024 / 1024).toFixed(1)} MB（保留本次 ${RUN_DIR}）\n`
+          : `沙箱里没有可清理的旧目录（${sandboxRoot()}）\n`,
+      );
+    } catch (err) {
+      process.stderr.write(`清理沙箱失败：${err.message}\n`);
+      return 2;
+    }
   }
   const selected = CASES.filter((item) => {
     if (args.groups.length && !args.groups.includes(item.group)) return false;
