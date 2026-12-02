@@ -1285,6 +1285,69 @@ function simulateInstalled(dir) {
     const stray = [...outside.matchAll(/[a-zA-Z-]+\s*:[^;{}]*!important\s*;/g)].map((m) => m[0]);
     eq(stray, [], 'reduced-motion 块之外不许出现 !important 声明');
   });
+
+  g.check('A27 SSE 转发引擎日志：多字节字符不能在半路裂成替换符', async () => {
+    // A24 修的是自测/门禁侧的子进程读取，而 /api/wizard/init 把引擎输出转成 SSE 时
+    // 还有第二份同样的实现：管道按 64 KB **字节**切块，一个汉字横跨两块，
+    // 逐块 `String(chunk)` 就会各吐一个 U+FFFD —— 进度面板上「安装中：依赖」
+    // 变成「安装\uFFFD\uFFFD\uFFFD：依赖」。引擎日志全是中文，装到一半必然出现。
+    //
+    // 这个 handler 依赖 H3Event，无法被自测直接 import，所以钉的是「必须先把流声明成
+    // utf8 再挂监听」：Readable 内部会用 StringDecoder 攒住不完整的字节，切点不会裂。
+    const source = readFileSync(join(TEMPLATE_ROOT, 'server/utils/wizard/stream.ts'), 'utf8');
+    eq((source.match(/\.setEncoding\('utf8'\)/g) ?? []).length, 2, 'stdout 与 stderr 两个流都要声明 utf8');
+
+    // 顺序也必须对：监听挂上之后 data 事件已经按旧规则切过块，再 setEncoding 补不回来
+    assert(
+      /child\.stdout\?\.setEncoding\('utf8'\);[\s\S]{0,200}child\.stderr\?\.setEncoding\('utf8'\);[\s\S]{0,200}child\.stdout\?\.on\('data'/.test(source),
+      '要先 setEncoding 再挂 data 监听',
+    );
+    // 拿到的是字符串，不该再逐块强制转换（转一次就等于丢掉解码器的累积状态）。
+    // 判据只看代码、不看注释：注释里为了解释这条纪律会引用 String(chunk) 这个写法。
+    const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    assert(!/String\(chunk\)/.test(stripComments(source)), 'reader 不该再 String(chunk)：那正是把汉字切成替换符的写法');
+
+    // 变异对照：把两行声明删掉，计数断言必须失配 —— 证明它真的在数这两行
+    const mutant = source.replace(/child\.(stdout|stderr)\?\.setEncoding\('utf8'\);\n\s*/g, '');
+    eq((mutant.match(/\.setEncoding\('utf8'\)/g) ?? []).length, 0, '变异：删掉声明后计数应归零');
+
+    // 同一类 bug 不许在服务端再抄第三份：server/ 下任何字节流都该走解码器或 setEncoding
+    const offenders = [];
+    const walk = (dir) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const abs = join(dir, entry.name);
+        if (entry.isDirectory()) walk(abs);
+        else if (/\.(ts|mjs)$/.test(entry.name) && /String\(chunk\)/.test(stripComments(readFileSync(abs, 'utf8')))) {
+          offenders.push(abs.slice(TEMPLATE_ROOT.length + 1));
+        }
+      }
+    };
+    walk(join(TEMPLATE_ROOT, 'server'));
+    eq(offenders, [], 'server/ 下不许有「字节流直接 String(chunk)」的写法');
+  });
+
+  g.check('A28 warn / info 提示在命令行也看得到（界面上能做的事，命令行必须能做）', async () => {
+    // 向导里这些提示由 ConflictHint 渲染，CLI 之前一句都不打印 —— 同一个选择，
+    // 网页上有人提醒「Arco 的暗色开关是 body[arco-theme]，和 color-mode 不联动」，
+    // 命令行里静悄悄，用户装完才发现暗色只生效一半。
+    const dir = freshRepo('a28');
+    writeJson(dir, '.wizard-selection.json', { ui: 'arco', atomic: 'unocss', modules: ['color-mode'] });
+    const out = capturingEmitter();
+    eq(await engineCli(['--root', dir, '--dry-run'], { out }), 0, 'dry-run 退出码');
+    includes(out.text('note'), 'arco-x-color-mode', '提示里要带规则 id（用户才能按 id 搜到说明）');
+    includes(out.text('note'), 'arco-theme', '提示正文要给得出具体原因，而不是只说「有冲突」');
+
+    // 反例：没有问题提示的选择不该凭空多打印几行（否则「看到提示」不再是信号）
+    const clean = freshRepo('a28b');
+    // lintTools 也得清空：默认开着 prettier，它会命中 prettier-takes-over-formatting 这条 info
+    writeJson(clean, '.wizard-selection.json', {
+      ui: 'element-plus', atomic: 'none', preprocessor: 'none', modules: [], lintTools: [],
+    });
+    const quiet = capturingEmitter();
+    eq(await engineCli(['--root', clean, '--dry-run'], { out: quiet }), 0, 'dry-run 退出码');
+    assert(!/（warn/.test(quiet.text('note')), '没有 warn 时不许打印 warn 行');
+    assert(!/（info/.test(quiet.text('note')), '没有 info 时不许打印 info 行');
+  });
 }
 
 /* ================================================================== *
@@ -1938,6 +2001,32 @@ function simulateInstalled(dir) {
       const text = readFileSync(join(TEMPLATE_ROOT, `scripts/templates/generated/app/assets/styles/tokens.${variant}`), 'utf8');
       includes(text, '--on-brand', `tokens.${variant} 缺少 --on-brand`);
     }
+  });
+
+  g.check('B19 UnoCSS 的品牌色引用 tokens，不再抄一份色值', async () => {
+    // 品牌色原来在 uno.config.ts 里又抄了一遍十六进制：tokens.css 改配色时漏掉这里，
+    // 同一页上 `bg-brand-500` 与 `var(--brand-500)` 就会是两种绿，而且不报错。
+    // Nuxt UI 那条路径（ui-nuxt.css）早就这么接了：--color-brand-500: var(--brand-500)。
+    const uno = readFileSync(join(TEMPLATE_ROOT, 'scripts/templates/generated/uno.config.ts'), 'utf8');
+    const block = uno.match(/brand:\s*\{([\s\S]*?)\n\s*\},/);
+    assert(block, 'uno.config.ts 里应有 brand 色阶');
+    const pairs = [...block[1].matchAll(/(\w+):\s*'([^']+)'/g)].map((m) => [m[1], m[2]]);
+    assert(pairs.length >= 4, `brand 色阶的条目太少：${pairs.length}`);
+
+    const tokens = readFileSync(join(TEMPLATE_ROOT, 'app/assets/styles/tokens.css'), 'utf8');
+    const bad = [];
+    for (const [key, value] of pairs) {
+      if (value !== `var(--brand-${key})`) bad.push(`${key} 指向 ${value}`);
+      if (!new RegExp(`--brand-${key}:\\s*#`).test(tokens)) bad.push(`tokens.css 里没有 --brand-${key}`);
+    }
+    eq(bad, [], '品牌色必须是 var(--brand-*) 且变量真的定义在 tokens.css');
+    assert(!/#[0-9a-fA-F]{3,8}/.test(block[1]), '这里不许再出现十六进制色值（就成了第二个事实来源）');
+
+    // 变异对照：把其中一条换回字面值，上面的比对必须失配
+    const mutant = block[1].replace("'var(--brand-500)'", "'#00dc82'");
+    const mutantPairs = [...mutant.matchAll(/(\w+):\s*'([^']+)'/g)].map((m) => [m[1], m[2]]);
+    const mutantBad = mutantPairs.filter(([key, value]) => value !== `var(--brand-${key})`);
+    eq(mutantBad.length, 1, '变异：换回十六进制后应恰好有一条不达标');
   });
 }
 
@@ -2595,6 +2684,17 @@ function simulateInstalled(dir) {
     const nominal = dims.reduce((a, b) => a * b, 1);
     includes(readme, `名义 ${nominal}`, 'README 的名义组合数要与选项数量一致');
     includes(readme, `名义 ${nominal} 种`, '正文章节里的名义组合数也要一致');
+
+    // ⑤ 包管理器由 lockfile 推断，**不是**向导选项（plan.mjs 的 pickLockfile 是唯一判据）。
+    //    写成「选择项之一」会让用户去界面上找那个并不存在的选项。
+    assert(!/包管理器是选择项/.test(readme), 'README 不许把包管理器写成向导选项');
+    includes(readme, 'lockfile 自动推断', 'README 要说明包管理器按 lockfile 推断');
+
+    // ⑥ 渲染模式那几行在 TEMPLATE:RENDER 区间里（按定义归引擎），不在手写区。
+    //    写成「改手写区即可」会让人改完发现 --check 报漂移，误以为是模板坏了。
+    assert(!/手写区即可/.test(readme), '渲染模式不在手写区，README 不许这么写');
+    includes(readme, '`TEMPLATE:RENDER` 区间内', '已知边界要指明渲染模式所在的 marker 区间');
+    includes(readme, '算成一项漂移', '要说清改完 marker 区间后 --check 会报漂移（预期内）');
   });
 }
 
@@ -2615,7 +2715,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 15, '规则总数');
+    eq(OPTIONS.rules.length, 16, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));

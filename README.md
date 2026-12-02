@@ -254,7 +254,8 @@ node scripts/run-gates.mjs
 ## 环境要求
 
 - Node.js **>= 22.12**（Nuxt 4.6 要求）
-- pnpm **11.x**（或 npm；包管理器是选择项之一）
+- pnpm **11.x**（也支持 npm / yarn；包管理器由仓库里的 lockfile 自动推断，**不是**向导里的一个选项 ——
+  两把 lockfile 同时存在时引擎会直接报错，一把都没有时默认 pnpm）
 
 > pnpm 11 起不再读取 `package.json` 的 `pnpm` 字段，`allowBuilds` 等配置写在
 > `pnpm-workspace.yaml`；`strictDepBuilds` 默认为真，需要跑安装脚本的包要显式允许。
@@ -265,8 +266,11 @@ node scripts/run-gates.mjs
   「同选择 + 同模板版本」在不同时间跑会有不同 lockfile。需要跨时间复现时，
   用 `--template-config` + 仓库里的 lockfile 一起重放。
 - **回滚只回到最近一次快照**，且不卸载依赖（引擎会打印需要手动 `pnpm remove` 的命令）。
-- 渲染模式（SSR/SPA/SSG/混合）在代码上只差一个开关，初始化后想改**不需要重跑引擎**，
-  直接改 `nuxt.config.ts` 的手写区即可。
+- 渲染模式（SSR/SPA/SSG/混合）在代码上只差一个开关，初始化后想改**不需要重跑引擎**：
+  直接改 `nuxt.config.ts` 里 `TEMPLATE:RENDER` 区间内的那几行（`ssr`、`nitro.preset`、
+  `routeRules`）。注意这段在 marker 区间里、按定义归引擎，所以改完之后
+  `node scripts/init.mjs --check` 会把它算成一项漂移 —— 那是预期内的，不是初始化失败；
+  `verify` 的第 9 项只比对 marker 之外的手写区，不受影响。
 
 ## License
 
