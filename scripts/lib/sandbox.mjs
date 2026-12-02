@@ -12,12 +12,14 @@
  *    （进程不退出，既没有报错也没有结果），而 `unlinkSync` 删单个文件是正常的。
  *    这个脚本在交付时就要能在那种环境里跑，所以「删除」这条路径整条避开。
  *    代价是沙箱会累积 —— 它在系统临时目录里，由系统或用户清理，自测脚本不碰。
+ *    确实要回收时用 `node scripts/selftest.mjs --clean-sandbox`（见文件末尾的 cleanSandbox），
+ *    它是显式开关：默认路径仍然一个目录都不删。
  *
  * ③ **进程内驱动引擎，不拉起子进程**。同类环境下 `spawnSync` / `execFileSync`
  *    会一律返回 `EBUSY`。引擎因此写成 `runCli(argv)` 返回退出码 + `isDirectRun` 守卫，
  *    这里 `import` 之后直接调用即可 —— 这也是那套可测性设计的唯一用途验证。
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
 /** 复制仓库时要跳过的目录/文件：它们要么很大，要么是上一轮的产物 */
@@ -146,4 +148,50 @@ export function inRepo(dir, ...parts) {
     throw new Error(`路径越出沙箱：${parts.join('/')}`);
   }
   return abs;
+}
+
+/** 目录占用字节数：只用 lstat，遇到符号链接就按链接本身算，不跟进去（不重复计、也不会绕出沙箱） */
+function dirSize(dir) {
+  let total = 0;
+  for (const entry of readdirSync(dir)) {
+    const abs = join(dir, entry);
+    const stat = lstatSync(abs);
+    if (stat.isSymbolicLink()) continue;
+    total += stat.isDirectory() ? dirSize(abs) : stat.size;
+  }
+  return total;
+}
+
+/**
+ * 显式清理沙箱里旧的 run 目录。
+ *
+ * 默认**永不删除**是这个脚本的既定语义（见文件头 ②：部分受限环境里 `rmSync` / `rmdirSync`
+ * 会挂住不返回，而脚本必须在那种环境里跑得起来）。代价是固定沙箱根无界增长：
+ * 本机跑到第 12 轮时它已经积了 2.2 GB，`ls $TMPDIR` 每次都得多翻一屏。
+ * 所以清理做成**人来按的开关**（`selftest.mjs --clean-sandbox`），默认路径一个字节都不动。
+ *
+ * 三条收敛，任何一条不成立就整体拒绝，宁可少删不可多删：
+ *   ① 沙箱根目录名必须是 `nuxt-init-selftest` —— 挡住一个手滑的 root 参数把别处删了；
+ *   ② 只删根下**一层** `run-*` 子目录，不做递归通配、不跟随符号链接；
+ *   ③ `keep` 里的目录不动（调用方传当前这次运行的目录进去：失败时还要进去看）。
+ */
+export function cleanSandbox({ root = sandboxRoot(), keep = [], force = false } = {}) {
+  const base = resolve(root);
+  if (!force && base.split(sep).filter(Boolean).pop() !== 'nuxt-init-selftest') {
+    throw new Error(`拒绝清理 ${base}：沙箱根目录名必须是 nuxt-init-selftest`);
+  }
+  if (!existsSync(base)) return { removed: [], bytes: 0 };
+
+  const keepNames = new Set(keep.map((item) => resolve(item).split(sep).filter(Boolean).pop()));
+  const removed = [];
+  let bytes = 0;
+  for (const entry of readdirSync(base)) {
+    if (!entry.startsWith('run-') || keepNames.has(entry)) continue;
+    const abs = join(base, entry);
+    if (!lstatSync(abs).isDirectory()) continue;
+    bytes += dirSize(abs);
+    rmSync(abs, { recursive: true, force: true, maxRetries: 3 });
+    removed.push(entry);
+  }
+  return { removed, bytes };
 }
