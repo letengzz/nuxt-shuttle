@@ -173,13 +173,14 @@
           "value": "sass",
           "label": "Sass",
           "desc": "生态最好，Vuetify / Tailwind 都原生兼容",
-          "note": "sass-embedded（比 sass 快）+ stylelint-config-standard-scss",
+          "note": "sass-embedded（比 sass 快）+ stylelint-config-standard-scss + @stylistic/stylelint-plugin",
           "deps": [],
           "devDeps": [
             "sass-embedded",
             "stylelint",
             "stylelint-config-standard",
-            "stylelint-config-standard-scss"
+            "stylelint-config-standard-scss",
+            "@stylistic/stylelint-plugin"
           ],
           "modules": [],
           "files": [
@@ -197,13 +198,14 @@
           "value": "less",
           "label": "Less",
           "desc": "国内存量多，生态活跃度低于 Sass",
-          "note": "less + stylelint-config-standard-less",
+          "note": "less + stylelint-config-standard-less + @stylistic/stylelint-plugin",
           "deps": [],
           "devDeps": [
             "less",
             "stylelint",
             "stylelint-config-standard",
-            "stylelint-config-standard-less"
+            "stylelint-config-standard-less",
+            "@stylistic/stylelint-plugin"
           ],
           "modules": [],
           "files": [
@@ -629,10 +631,11 @@
           "value": "stylelint",
           "label": "Stylelint",
           "desc": "样式检查；未选预处理器时只查 .css 文件",
-          "note": "stylelint + stylelint.config.mjs，附 lint:style 脚本。选 Sass / Less 时预处理器已自带 stylelint，这里只决定是否在第三列保留它的规则卡",
+          "note": "stylelint + @stylistic/stylelint-plugin + stylelint.config.mjs，附 lint:style 脚本。选 Sass / Less 时预处理器已自带 stylelint，这里只决定是否在第三列保留它的规则卡",
           "devDeps": [
             "stylelint",
-            "stylelint-config-standard"
+            "stylelint-config-standard",
+            "@stylistic/stylelint-plugin"
           ],
           "files": [
             "stylelint.config.mjs"
@@ -868,7 +871,7 @@
       "multiple": false,
       "renderAs": "radios",
       "default": "2",
-      "desc": "写入 stylelint.config.mjs 的 indentation 规则；选了 Sass / Less 但未开启 Stylelint 卡时同样生效。",
+      "desc": "写入 stylelint.config.mjs 的 @stylistic/indentation 规则（stylelint 16 起内置的 indentation 已移除）；选了 Sass / Less 但未开启 Stylelint 卡时同样生效。",
       "options": [
         {
           "value": "2",

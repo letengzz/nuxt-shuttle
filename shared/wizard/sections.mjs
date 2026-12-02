@@ -162,10 +162,15 @@ export function renderPackageScripts(selection) {
   const stylelintOn = lint.has('stylelint') || pre === 'sass' || pre === 'less';
   if (stylelintOn) {
     const glob = STYLE_GLOBS[pre] ?? '**/*.css';
-    lines.push(`"lint:style": "stylelint \\"${glob}\\"",`);
+    // 必须显式 `--config`：风格配置在产物根目录，但 glob 会命中 `scripts/templates/`
+    // （保留的生成区模板里有未渲染的 `{{占位符}}`，其中就有 stylelint.config.mjs 本身）。
+    // 不指定配置时 stylelint 会给每个命中文件**向上找**配置，走进那个目录就抛出
+    // `SyntaxError: Unexpected token '{'` —— 整条命令直接退 1，与样式写得对不对无关。
+    // 配置里的 ignoreFiles 也挡不住这次崩溃（解析配置发生在过滤之前），两者缺一不可。
+    lines.push(`"lint:style": "stylelint \\"${glob}\\" --config stylelint.config.mjs",`);
     // 只有检查没有修复的话，用户改一个缩进要照着报错手敲一遍。eslint 那边早就有
     // `lint:fix`，这里对齐；`--fix` 仍然只改可自动修的规则（缩进/引号/顺序）。
-    lines.push(`"lint:style:fix": "stylelint \\"${glob}\\" --fix",`);
+    lines.push(`"lint:style:fix": "stylelint \\"${glob}\\" --config stylelint.config.mjs --fix",`);
   }
   if (values.has('test')) {
     lines.push('"test": "vitest run",');
@@ -488,8 +493,54 @@ export function buildTemplateVars(selection, plan) {
     styleLang: preprocessor === 'none' ? 'css' : String(preprocessor),
     /** 逗号分隔时带引号的形态，可直接插进 JS 数组字面量；未选预处理器时为空 */
     stylelintExtends: stylelintExtends ? `'${stylelintExtends}',` : '',
-    /** Stylelint 的 indentation 规则行（含尾逗号），插进 rules 对象 */
-    stylelintIndentRule: stylelintIndent === 'tab' ? "indentation: 'tab'," : `indentation: ${stylelintIndent},`,
+    /** Stylelint 的缩进规则行（含尾逗号），插进 rules 对象。
+     *
+     * 规则名带 `@stylistic/` 前缀：stylelint 16 起把格式化类规则整体移出核心包，
+     * 内置的 `indentation` 已经不存在了 —— 写旧名字的表现是每个样式文件报一条
+     * `Unknown rule indentation`，`lint:style` 无条件退 1。配套的插件由候选的
+     * devDependencies 提供（sass / less / stylelint 三处），B23 钉着两边一致。
+     *
+     * 还要带**语法命名空间**：插件为每种语法各注册一套规则，`@stylistic/indentation`
+     * 只认 CSS 语法树。Sass / Less 的生态配置会给整个配置指定 `customSyntax`，
+     * 届时所有文件都按 scss / less 解析，用不带命名空间的那个名字会得到
+     * 「does not read a stylesheet parsed with this syntax」——每个文件一条错。
+     */
+    stylelintIndentRule: (() => {
+      const ns = preprocessor === 'sass' ? 'scss' : preprocessor === 'less' ? 'less' : '';
+      const rule = ns ? `'@stylistic/${ns}/indentation'` : "'@stylistic/indentation'";
+      return stylelintIndent === 'tab'
+        ? `${rule}: 'tab',`
+        : `${rule}: ${stylelintIndent},`;
+    })(),
+    /** Tailwind v4 的 `@theme` 需要放行；没选 Tailwind 时必须留空。
+     *
+     * 为什么要按语法分叉规则名：`at-rule-no-unknown` 在三种方案下不是同一条规则 ——
+     * 纯 CSS 与 Less 用的是核心规则（Less 的生态配置把它重开并只放行 `@plugin`），
+     * Sass 则被 `stylelint-config-standard-scss` 换成了 `scss/at-rule-no-unknown`。
+     * 写错名字不会报配置错，而是每个文件一条 `Unknown rule`。
+     *
+     * 为什么用 overrides 而不是全局 `ignoreAtRules`：全局重写这条规则会把上游的
+     * 放行清单一起丢掉 —— 实测把核心规则重开成 `ignoreAtRules: ['theme']` 之后，
+     * `tokens.scss` 里的 `@each` 立刻变成「未知 at-rule」。限定到 tailwind 入口这一个文件，
+     * 其余文件的规则保持上游默认。 */
+    stylelintOverrides: selection.atomic === 'tailwind'
+      ? [
+          '  overrides: [',
+          '    {',
+          "      // Tailwind v4 是 CSS-first 配置，`@theme` 是它自己的 at-rule，",
+          "      // 标准配置与生态配置都不认识。只在这一个文件里关掉「未知 at-rule」这一条，",
+          '      // 别的规则照常生效。',
+          "      // 同理 `@import 'tailwindcss'` 必须是裸包名（url() 解析不到包），",
+          '      // 而标准配置的 import-notation 要求 url() —— 一起关掉，否则一键修复会把导入改坏。',
+          "      files: ['**/assets/styles/tailwind.css'],",
+          `      rules: {`,
+          `        '${preprocessor === 'sass' ? 'scss/' : ''}at-rule-no-unknown': null,`,
+          "        'import-notation': null,",
+          '      },',
+          '    },',
+          '  ],',
+        ].join('\n')
+      : '',
     /** eslint.config.mjs：开启 Prettier 时才有这行 import（包在 prettier 选项的 devDeps 里） */
     eslintPrettierImport: prettierOn ? "import prettier from 'eslint-config-prettier';" : '',
     /** eslint.config.mjs：withNuxt() 的第一个实参。Prettier 关闭时不传 —— 传了会把缩进/引号/分号规则一起关掉 */
