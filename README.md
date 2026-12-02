@@ -58,7 +58,7 @@ nuxt-shuttle/
 │  │     └─ progress.vue             # 初始化进度：独立整页（SSE / 轮询锁文件）
 │  ├─ components/wizard/             # 引导期专用控件（初始化时整体删除）
 │  ├─ assets/styles/
-│  │  ├─ tokens.css                  # 令牌层（保留）
+│  │  ├─ tokens.css                  # 令牌层（四选一：按预处理器只留一个变体）
 │  │  ├─ base.css                    # 基础层（保留）
 │  │  └─ wizard.css                  # 选择页布局（初始化时删除）
 │  └─ utils/wizard/                  # 类型与状态机（初始化时删除）
@@ -87,7 +87,7 @@ nuxt-shuttle/
 | --- | --- | --- |
 | 前端引导区 | `app/pages/setup/`、`app/components/wizard/`、`app/utils/wizard/` | 整个删除 |
 | 服务端引导区 | `server/api/wizard/`、`server/utils/wizard/` | 整个删除 |
-| 样式基线 | `tokens.css`、`base.css` | 保留 |
+| 样式基线 | `base.css`（固定）+ `tokens.*`（四选一） | 保留 `base.css` 与选中的那个变体，其余三个删除 |
 | 引擎区 | `scripts/` | 保留（可重跑、可审计） |
 
 ## 初始化做了什么（五阶段）
@@ -129,9 +129,32 @@ nuxt-shuttle/
 CSS 的层叠只看加载顺序与选择器权重：原子化框架的 reset 必须在你的样式**之前**，
 UI 组件库的样式必须在你的业务样式**之前**。这个顺序在所有主流组合里都成立，所以写死。
 
+③ 这一层（`base-css` 槽）里除了固定的 `base.css`，还可能多一个 `dark.css`
+（选了「Color Mode 明暗主题」时生成）。它只声明 `.dark` 下的 CSS 变量、不含选择器布局，
+所以和 `base.css` 的先后无所谓 —— 它靠 `:root.dark` 把特异性提到 0,2,0，
+不会被 `:root` 上的浅色声明反超。
+
 三条纯 CSS 纪律：不用 `!important`（唯一例外写在 `base.css` 的 reduced-motion 块里，
 它同时压住 transition、关键帧动画与 `scroll-behavior: smooth`）、
 不在组件里写行内 `style` 表达布局、`wizard.css` **不进**全局 `css` 数组。
+
+主色上的文字用 `var(--on-brand)`，不要写 `#fff`：白字在品牌绿 `#00c16a` 上只有
+2.38:1，低于 WCAG AA 的 4.5:1，而 `--on-brand` 是 6.99:1。这条由 selftest B18
+按 WCAG 的相对亮度公式复核，换品牌色时会一起算。
+
+## 暗色模式的两条路径
+
+模板默认就跟随系统：`tokens.*` 里的
+`@media (prefers-color-scheme: dark) { :root:not(.light) { … } }` 覆盖语义色。
+`:not(.light)` 这个守卫是给下面第二条路径用的 —— 没选 Color Mode 的项目永远不会有
+`.light` 类，所以对它们是空操作。
+
+选了「Color Mode 明暗主题」（modules 组）之后，`@nuxtjs/color-mode` 会把 `.dark` /
+`.light` 挂到 `<html>` 上，用户可以显式选择与系统相反的偏好。手动切深色那条路读的是
+`app/assets/styles/dark.css` 里的 `:root.dark` 块。
+
+**两处的暗色令牌必须逐条相同**，否则会出现「系统深色的用户正常、手动切深色的用户掉色」
+这种只在个别人机器上复现的问题。selftest B17 在逐条比对，改配色时两处一起改。
 
 ## 安全：引导器是「能删文件能装依赖」的本地服务
 
@@ -219,6 +242,10 @@ node scripts/run-gates.mjs
 三维（UI 6 × 预处理器 4 × 原子化 3）+ 渲染模式 4，名义 288 种；剔除被 `block` 规则
 禁掉的 64 种（Nuxt UI + UnoCSS 16 种、Vuetify 实验性 48 种），**有效组合 224 种**，
 由 `scripts/matrix.mjs` 全矩阵扫描（数字由脚本实时统计，不写死）。
+
+这 224 只统计**单选组**（UI / 预处理器 / 原子化 / 渲染）。多选组（Nuxt 模块、工程开关、
+代码检查工具）不参与矩阵枚举 —— 它们的组合由 B 组的分组断言覆盖，所以往多选组加候选
+不会改变这个数字，但必须同步 B 组里对应的计数断言。
 
 规则分三层，**只有 `block` 会禁用提交**：`block` 会导致构建失败或运行冲突，
 `warn` 能跑但有冗余或体积代价，`info` 是纯知识性说明。每条规则的文案都写清
