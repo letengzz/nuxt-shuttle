@@ -105,9 +105,19 @@ export function assertDevOnly(): void {
   }
 }
 
-/** 闸 2：仅本机访问。局域网内其他机器即使猜到令牌也无法触发。 */
+/**
+ * 闸 2：仅本机访问。局域网内其他机器即使猜到令牌也无法触发。
+ *
+ * ⚠️ 已知限制（实测，不要"顺手加固"）：Nitro 的 dev 运行时用 unenv 的 MockSocket
+ * 承接请求，`socket.remoteAddress` 与 `socket._sockname` **都是 null**，`event.context.clientAddress`
+ * 也没有值 —— 也就是说在向导真正运行的环境里，来源地址几乎总是拿不到的。
+ * 早前试过改成「拿不到就拒绝」，结果 /api/wizard/* 全部 403，向导直接不可用。
+ * 所以这里保留 `remote &&` 的写法：地址**拿得到且不是回环**时才拒绝。
+ * 真正拦得住人的是另外三道闸（dev-only / 令牌 / 单次锁）；这一道是在
+ * 生产环境或未来的运行时（能拿到地址时）多一层兜底，不是准入的唯一判据。
+ * x-forwarded-for 必须显式关掉：打开它等于允许客户端自称来自 127.0.0.1。
+ */
 export function assertLoopback(event: H3Event): void {
-  // xForwardedFor 必须显式关掉：打开它等于允许客户端自称来自 127.0.0.1
   const remote = getRequestIP(event, { xForwardedFor: false });
   if (remote && !LOOPBACK.has(remote)) {
     throw createError({
