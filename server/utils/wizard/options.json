@@ -560,6 +560,21 @@
               "slot": "base-css"
             }
           ]
+        },
+        {
+          "value": "device",
+          "label": "设备检测 device",
+          "desc": "按 UA 判定手机 / 平板 / 桌面，服务端与客户端读到同一份结果",
+          "note": "@nuxtjs/device（useDevice() / $device，零配置；SSG 下首屏按默认 UA 渲染，向导会提示改法）",
+          "deps": [
+            "@nuxtjs/device"
+          ],
+          "devDeps": [],
+          "modules": [
+            "@nuxtjs/device"
+          ],
+          "files": [],
+          "css": []
         }
       ]
     },
@@ -1033,6 +1048,17 @@
         ]
       },
       "message": "两个暗色机制不会自动联动：Color Mode 只往 <html> 上挂 .dark / .light 类（本模板的 dark.css 与 tokens.* 就吃这个类），而 Arco 的暗色主题由 body[arco-theme='dark'] 这个属性驱动（见 @arco-design/web-vue/dist/arco.css）。结果是一半界面变深、Arco 的按钮与表格仍然是亮的，而且不报任何错。出路：初始化后在 app/plugins 里加一个 watcher，把 useColorMode().value 同步成 document.body.setAttribute('arco-theme', value === 'dark' ? 'dark' : 'light')；或者二选一 —— 只用 Arco 自己的暗色开关，或换掉 Arco 用 Nuxt UI（它自带 color-mode 集成）。不改的后果是暗色模式看起来「只生效一半」，用户多半会当成样式 bug 报给你。"
+    },
+    {
+      "id": "device-x-ssg",
+      "level": "warn",
+      "when": {
+        "render": "ssg",
+        "modules": [
+          "device"
+        ]
+      },
+      "message": "SSG 在构建期把页面预渲染成静态 HTML，那一刻没有任何请求，@nuxtjs/device 只能退回 device.defaultUserAgent（默认是一台 macOS 上的 Chrome，也就是按桌面端渲染）—— 于是 .output/public 里每一页的手机结构都是错的：手机打开先看到桌面布局，等客户端脚本跑完再闪成移动端，还伴随一次 hydration 不匹配。出路：把依赖设备的分支包进 <ClientOnly>（预渲染只输出占位，挂载后再判定），或者把 nuxt.config 里 device.defaultUserAgent 改成你的主要终端并接受首屏按它渲染；要按 UA 输出不同 HTML 就只能用 SSR / 混合模式。不改的后果是移动端首屏闪一下、CLS 变差，且静态托管下没有任何办法在服务端纠正。"
     }
   ]
 }
