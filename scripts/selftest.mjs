@@ -46,6 +46,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  SLOT_ORDER,
   assertShape,
   buildPlan,
   describeSelection,
@@ -1392,6 +1393,39 @@ function simulateInstalled(dir) {
         assert(ctx.plan.cssEntries.includes(entry.path), `preprocessor=${item.value} 缺少样式入口 ${entry.path}`);
       }
     }
+
+    // 四个 tokens 变体只能留一个：别的三个必须进删除清单。
+    // 曾经的缺口：tokens.css 不在任何候选的 files 里（只出现在 none 的 css 槽），
+    // 于是选了 Sass 的产物里还躺着一份 tokens.css —— 它不在 css 数组里，
+    // 用户改它不会有任何效果，而两个变体并存正是令牌层注释里警告的「两个事实来源」。
+    const VARIANTS = { css: 'none', scss: 'sass', less: 'less', styl: 'stylus' };
+    for (const [variant, value] of Object.entries(VARIANTS)) {
+      const { plan } = ctxOf({ preprocessor: value });
+      const keep = `app/assets/styles/tokens.${variant}`;
+      includes(plan.generatedFiles, keep, `选了 ${value} 就要生成 ${keep}`);
+      assert(!plan.deleteFiles.includes(keep), `选了 ${value} 时 ${keep} 不该被删`);
+      for (const other of Object.keys(VARIANTS).filter((v) => v !== variant)) {
+        includes(plan.deleteFiles, `app/assets/styles/tokens.${other}`, `选了 ${value} 时 tokens.${other} 必须被清掉`);
+      }
+    }
+
+    // 变异对照：把 none 的 files 声明摘掉，tokens.css 就会重新变成「谁都不管」的残留
+    const mutated = {
+      ...OPTIONS,
+      groups: OPTIONS.groups.map((grp) => (grp.key === 'preprocessor'
+        ? {
+          ...grp,
+          options: grp.options.map((opt) => (opt.value === 'none' ? { ...opt, files: [] } : opt)),
+        }
+        : grp)),
+    };
+    const mutatedCtx = {
+      plan: buildPlan(mutated, { selection: normalizeSelection(mutated, { preprocessor: 'sass' }) }),
+    };
+    assert(
+      !mutatedCtx.plan.deleteFiles.includes('app/assets/styles/tokens.css'),
+      '变异：不声明 tokens.css 之后，这个缺口必须重新出现（证明断言在比对声明）',
+    );
   });
 
   g.check('B3 原子化框架：UnoCSS 与 Tailwind 都进 CSS 首位', async () => {
@@ -1444,7 +1478,7 @@ function simulateInstalled(dir) {
     eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromOtherGroups], '模块数组');
     // 依赖去重排序：pinia 与 @pinia/nuxt 都由 pinia 选项提供，不能重复
     eq(a.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 只出现一次');
-    assert(order.length === 6, 'modules 组应有 6 个候选');
+    assert(order.length === 7, 'modules 组应有 7 个候选');
   });
 
   g.check('B7 工程开关与代码检查工具决定生成的脚本', async () => {
@@ -1782,6 +1816,128 @@ function simulateInstalled(dir) {
     // 但向导页必须自己顶上去 —— 否则引导期的标签页变成「我的应用 · 初始化」那种混乱
     const setup = readFileSync(join(TEMPLATE_ROOT, 'app/pages/setup/index.vue'), 'utf8');
     assert(/useHead\(\{ title: 'Nuxt Shuttle/.test(setup), '选择页要用 useHead 声明自己的标题');
+  });
+
+  g.check('B16 候选声明的文件都有模板、样式槽位合法', async () => {
+    // 这两类错误在别处都不会暴露：只在该候选**真的被勾选**时才炸。
+    // 「声明了 files 却忘了建模板」会让 init 在 preflight 阶段失败；
+    // 「槽位名写错」不会报错，只会落到 rank 99、样式顺序变得莫名其妙。
+    // 而矩阵只枚举 4 个单选组，多选组的新候选它扫不到 —— 所以要有这一条。
+    const audit = (options) => {
+      const problems = [];
+      for (const group of options.groups) {
+        for (const item of group.options) {
+          for (const file of item.files ?? []) {
+            const rel = file.replace(/^\.\//, '');
+            if (rel.startsWith('/') || rel.includes('..')) {
+              problems.push(`${group.key}/${item.value}：${file} 不是仓库内相对路径`);
+            } else if (!existsSync(join(TEMPLATE_ROOT, 'scripts/templates/generated', rel))) {
+              problems.push(`${group.key}/${item.value}：缺模板 ${file}`);
+            }
+          }
+          for (const entry of item.css ?? []) {
+            if (!(entry.slot in SLOT_ORDER)) {
+              problems.push(`${group.key}/${item.value}：${entry.path} 的槽位 ${entry.slot} 不在 SLOT_ORDER 里`);
+            }
+          }
+        }
+      }
+      return problems;
+    };
+
+    eq(audit(OPTIONS), [], '候选声明与模板/槽位不匹配');
+
+    // 变异对照：插一个没有模板的文件，审计必须点名它（否则这条就是装饰）
+    const mutated = {
+      ...OPTIONS,
+      groups: OPTIONS.groups.map((grp) => (grp.key === 'ui'
+        ? {
+          ...grp,
+          options: grp.options.map((opt, index) => (index === 0
+            ? { ...opt, files: [...(opt.files ?? []), 'app/plugins/not-exist.ts'] }
+            : opt)),
+        }
+        : grp)),
+    };
+    includes(audit(mutated).join('\n'), '缺模板 app/plugins/not-exist.ts', '变异：缺模板必须被点名');
+  });
+
+  g.check('B17 color-mode：暗色类名约定与 tokens 的暗色块必须一致', async () => {
+    // 暗色有两条路径：跟随系统（tokens.* 的媒体查询）与显式选择（color-mode 挂的 .dark 类）。
+    // 两条路径的令牌一旦不同，症状是「系统深色的用户看着正常，手动切深色的用户掉色」，
+    // 只在特定人的机器上复现，所以必须逐条比对。
+    const ctx = ctxOf({ modules: ['color-mode'] });
+    includes(ctx.plan.modules, '@nuxtjs/color-mode', 'modules 数组');
+    includes(ctx.plan.deps, '@nuxtjs/color-mode', '依赖清单');
+    includes(ctx.plan.generatedFiles, 'app/assets/styles/dark.css', '生成 dark.css');
+
+    const at = (p) => ctx.plan.cssEntries.indexOf(p);
+    assert(at('~/assets/styles/dark.css') > at('~/assets/styles/tokens.css'), 'dark.css 必须排在 tokens 之后');
+
+    // 四个变体都要给系统暗色块加 :not(.light) 守卫，并让原生控件跟着变深
+    for (const variant of ['css', 'scss', 'less', 'styl']) {
+      const text = readFileSync(join(TEMPLATE_ROOT, `scripts/templates/generated/app/assets/styles/tokens.${variant}`), 'utf8');
+      includes(text, ':root:not(.light)', `tokens.${variant} 的暗色块要排除 .light`);
+      includes(text, 'color-scheme: dark', `tokens.${variant} 要让原生控件跟着变深`);
+    }
+
+    const decls = (block) => Object.fromEntries(
+      [...block.matchAll(/--([a-z0-9-]+)\s*:\s*([^;{}]+);/g)].map((m) => [m[1], m[2].trim()]),
+    );
+    const tokensCss = readFileSync(join(TEMPLATE_ROOT, 'scripts/templates/generated/app/assets/styles/tokens.css'), 'utf8');
+    const media = tokensCss.match(/@media \(prefers-color-scheme: dark\) \{([\s\S]*?)\n\}/);
+    assert(media, 'tokens.css 里应能找到系统暗色块');
+    const darkCss = readFileSync(join(TEMPLATE_ROOT, 'scripts/templates/generated/app/assets/styles/dark.css'), 'utf8');
+    const block = darkCss.match(/:root\.dark \{([\s\S]*?)\n\}/);
+    assert(block, 'dark.css 里应能找到 :root.dark 块（选择器写成 .dark 会输给 tokens 的 :root）');
+
+    const fromTokens = decls(media[1]);
+    const fromDark = decls(block[1]);
+    assert(Object.keys(fromTokens).length >= 8, 'tokens 的系统暗色块至少要覆盖 8 个语义色');
+    eq(fromDark, fromTokens, 'dark.css 与 tokens 的暗色令牌必须逐条相同');
+
+    // 变异对照：少一条声明必须被比对出来（证明比的是键值，不只是「两边都能解析」）
+    const dropped = decls(block[1].replace(/\s*--bg:[^;]*;/, ''));
+    assert(JSON.stringify(dropped) !== JSON.stringify(fromTokens), '变异：少一条声明必须被比对出来');
+  });
+
+  g.check('B18 主按钮的对比度达到 WCAG AA', async () => {
+    // 白字配亮品牌绿是「看起来还行、实测 2.38:1」的典型：不报错、不崩，
+    // 只是小字在亮绿上非常难读。按 WCAG 的相对亮度公式复核，而不是靠眼睛。
+    const STYLE_DIR = join(TEMPLATE_ROOT, 'app/assets/styles');
+    const tokens = readFileSync(join(STYLE_DIR, 'tokens.css'), 'utf8');
+    const value = (name) => (tokens.match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})`)) ?? [])[1];
+    const lum = (hex) => {
+      const linear = (v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      const [r, g, b] = [1, 3, 5].map((i) => linear(parseInt(hex.slice(i, i + 2), 16) / 255));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const ratio = (a, b) => {
+      const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+      return (hi + 0.05) / (lo + 0.05);
+    };
+
+    const onBrand = value('on-brand');
+    const brand = value('brand-600');
+    assert(onBrand && brand, 'tokens.css 必须有 --on-brand 与 --brand-600');
+    assert(ratio(onBrand, brand) >= 4.5, `主按钮对比度不足：${onBrand} on ${brand} = ${ratio(onBrand, brand).toFixed(2)}`);
+
+    const base = readFileSync(join(STYLE_DIR, 'base.css'), 'utf8');
+    const primary = base.match(/button\[data-primary\] \{([\s\S]*?)\n\}/);
+    assert(primary, 'base.css 里应有 button[data-primary] 规则');
+    // 注释里可以解释「白字为什么不行」，所以比的是去掉注释后的声明
+    const primaryDecl = primary[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    includes(primaryDecl, 'var(--on-brand)', '主按钮前景要用 --on-brand');
+    assert(!/#fff\b|#ffffff/i.test(primaryDecl), '主按钮里不许再写白色字面值');
+
+    // 变异对照：换回白色后必须掉到 AA 以下 —— 证明这条断言真的在算，而不是恒真
+    assert(ratio('#ffffff', brand) < 4.5, '变异：白字必须被判为不达标');
+
+    // 三个预处理器变体也要有这个令牌，否则换预处理器就掉回默认文字色
+    for (const variant of ['scss', 'less', 'styl']) {
+      const text = readFileSync(join(TEMPLATE_ROOT, `scripts/templates/generated/app/assets/styles/tokens.${variant}`), 'utf8');
+      includes(text, '--on-brand', `tokens.${variant} 缺少 --on-brand`);
+    }
   });
 }
 
@@ -2459,7 +2615,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 14, '规则总数');
+    eq(OPTIONS.rules.length, 15, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));
