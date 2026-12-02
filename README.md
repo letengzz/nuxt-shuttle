@@ -281,8 +281,13 @@ node scripts/run-gates.mjs
   `verify` 的第 9 项只比对 marker 之外的手写区，不受影响。
 - **`lint:style` 的 glob 跟着预处理器走**：Sass / Less 自带 Stylelint（分别是
   `**/*.{css,scss,sass}` 与 `**/*.{css,less}`，覆盖它们真正写出的文件），Stylus 不支持因而不生成；
-  只勾第三列 Stylelint 时只查 `**/*.css`。这一项是「预处理器 × 工具开关」的交叉，
+  只勾第三列 Stylelint 时只查 `**/*.css`。同一份 glob 也喂给 `lint:style:fix`（`stylelint --fix`），
+  修与查不会各扫一批文件。这一项是「预处理器 × 工具开关」的交叉，
   矩阵枚举不到，由 selftest 的 B7 逐组合断言。
+- **SSG 在构建期没有请求 UA**：`@nuxtjs/device` 跑 `pnpm generate` 时只能拿 `device.defaultUserAgent`
+  （默认一台桌面 Chrome），所以移动端首屏会先渲染桌面布局、脚本就位后再闪成移动端。
+  向导对「SSG + 设备检测」只给 warn（`device-x-ssg`）而不是阻断 —— 用 `<ClientOnly>` 包住依赖
+  设备的分支就能消除闪烁；要按 UA 输出不同 HTML 则必须用 SSR / 混合模式。
 
 ## License
 

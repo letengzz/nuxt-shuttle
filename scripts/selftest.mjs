@@ -1541,7 +1541,7 @@ function simulateInstalled(dir) {
     eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromOtherGroups], '模块数组');
     // 依赖去重排序：pinia 与 @pinia/nuxt 都由 pinia 选项提供，不能重复
     eq(a.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 只出现一次');
-    assert(order.length === 7, 'modules 组应有 7 个候选');
+    assert(order.length === 8, 'modules 组应有 8 个候选');
   });
 
   g.check('B7 工程开关与代码检查工具决定生成的脚本', async () => {
@@ -1557,6 +1557,7 @@ function simulateInstalled(dir) {
       '"format"',
       '"format:check"',
       '"lint:style"',
+      '"lint:style:fix"',
       '"test"',
       '"test:watch"',
       '"typecheck"',
@@ -1591,7 +1592,17 @@ function simulateInstalled(dir) {
         .map((item) => item.trim().replace(/^\./, ''));
       const need = styleFile.split('.').pop();
       assert(exts.includes(need), `${pre}：glob ${glob} 覆盖不到实际产物 ${styleFile}`);
+      // 修复版必须与检查版用同一个 glob：两份 glob 分头写，迟早一条改了一条没改，
+      // 于是 `lint:style:fix` 修的是一批文件、`lint:style` 查的是另一批。
+      const fixGlob = scripts.match(/"lint:style:fix": "stylelint \\"(.+?)\\" --fix"/)?.[1] ?? '';
+      eq(fixGlob, glob, `${pre}：lint:style:fix 的 glob 要与 lint:style 一致`);
     }
+    // Stylus 不随预处理器自带 Stylelint（不支持是官方现状），此时连检查都不该有，
+    // 自然也不该凭空冒出一条修复命令。显式勾第三列 Stylelint 是另一回事（只查 .css）。
+    assert(
+      !ctxOf({ engineering: [], lintTools: [], preprocessor: 'stylus' }).sections['package.json'].SCRIPTS.includes('lint:style:fix'),
+      'Stylus 不生成 lint:style:fix',
+    );
     // Prettier 关闭时由 ESLint 的格式规则接管：规则卡的取值必须进 buildTemplateVars，
     // 且真实模板渲染后不含 prettier —— import 行与 withNuxt 实参都由占位符收敛。
     const noPrettierVars = buildTemplateVars(
@@ -2046,6 +2057,41 @@ function simulateInstalled(dir) {
     const mutantPairs = [...mutant.matchAll(/(\w+):\s*'([^']+)'/g)].map((m) => [m[1], m[2]]);
     const mutantBad = mutantPairs.filter(([key, value]) => value !== `var(--brand-${key})`);
     eq(mutantBad.length, 1, '变异：换回十六进制后应恰好有一条不达标');
+  });
+
+  g.check('B20 设备检测候选：模块名对齐，且 SSG 下只提示不阻断', async () => {
+    // 多选组的新候选矩阵扫不到（MATRIX_GROUPS 只枚举 4 个单选组），必须在这里按选择构造。
+    const device = BY_KEY.get('modules').options.find((o) => o.value === 'device');
+    assert(device, 'modules 组应有 device 候选');
+    // 包名与模块名必须一致：@nuxtjs/device 的模块入口就是包本身，
+    // 写成 '@nuxt/device' 这类想当然的名字要到 pnpm dev 才报 NUXT_B8017。
+    eq(device.deps, ['@nuxtjs/device'], 'device 的 deps');
+    eq(device.modules, ['@nuxtjs/device'], 'device 的 modules');
+    eq(device.files, [], 'device 不需要生成文件');
+    eq(device.css, [], 'device 不引入样式（没有 css 槽可落）');
+
+    const plan = ctxOf({ modules: ['device'] }).plan;
+    eq(plan.modules, ['@nuxtjs/device'], '选中后模块进入 modules 数组');
+    assert(plan.deps.includes('@nuxtjs/device'), '选中后包进入依赖清单');
+
+    const hitIds = (options, raw) =>
+      validateSelection(options, normalizeSelection(options, raw), { allowExperimental: false })
+        .map((item) => item.rule);
+    eq(hitIds(OPTIONS, { modules: ['device'], render: 'ssr' }).filter((id) => id.startsWith('device')), [], 'SSR 下不该有 device 相关提示');
+    assert(hitIds(OPTIONS, { modules: ['device'], render: 'ssg' }).includes('device-x-ssg'), 'SSG 下必须提示首屏 UA 问题');
+
+    // 级别必须是 warn：写 block 会让 SSG 下整个「设备检测」选项被置灰，
+    // 而它其实可用（<ClientOnly> 就是出路），阻断等于把一条有解法的路封死。
+    const rule = OPTIONS.rules.find((r) => r.id === 'device-x-ssg');
+    eq(rule.level, 'warn', 'device-x-ssg 的级别');
+    includes(rule.message, 'ClientOnly', '提示里要给出可操作的出路');
+
+    // 变异对照：把规则的 render 改成 spa，SSG 就不再命中 —— 证明这条断言真的在看选择。
+    const mutated = {
+      ...OPTIONS,
+      rules: OPTIONS.rules.map((r) => (r.id === 'device-x-ssg' ? { ...r, when: { ...r.when, render: 'spa' } } : r)),
+    };
+    eq(hitIds(mutated, { modules: ['device'], render: 'ssg' }).filter((id) => id === 'device-x-ssg'), [], '变异：规则不再匹配 ssg 时应失配');
   });
 }
 
@@ -2799,7 +2845,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 16, '规则总数');
+    eq(OPTIONS.rules.length, 17, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));
