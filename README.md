@@ -73,6 +73,7 @@ nuxt-shuttle/
 │  ├─ selftest.mjs                   # 引擎自测（含变异测试）
 │  ├─ matrix.mjs                     # 全矩阵 dry-run
 │  ├─ gates.json / run-gates.mjs     # 门禁清单与运行器
+│  ├─ lib/                           # 子进程封装 / 沙箱 / 「是不是直接运行」判据
 │  └─ templates/                     # 初始化后要落盘的基线文件模板
 ├─ docs/gates.md                     # 门禁命令速查（--check 反查它，防命令与文档脱节）
 ├─ .github/workflows/checks.yml      # 模板本体 CI（初始化时删除：产物里没有 options.json）
@@ -221,9 +222,16 @@ node scripts/run-gates.mjs --list                        # 打印门禁清单
 
 | 门禁 | 前提 | 在哪跑 |
 | --- | --- | --- |
-| `matrix` / `engine-selftest` | 无 | 模板本体就能跑 |
+| `matrix` / `engine-selftest` | 无 | 模板本体就能跑；**产物仓库里自动跳过**（退出码 0） |
 | `verify` / `drift` | 有 `template.config.json` | 初始化后的产物仓库 |
 | `lint` / `test` / `typecheck` | 初始化时选了对应工程开关 | 初始化后的产物仓库 |
+
+`matrix` 与 `engine-selftest` 要读 `server/utils/wizard/options.json` 与向导源码，而那些文件
+初始化时已按白名单删除。所以两条脚本在**产物仓库**里会直接打印
+「跳过：……没有候选可枚举」并退 0（判据是「有 `template.config.json` **且**没有 `options.json`」，
+见 `scripts/matrix.mjs` 的 `templateOnlySkipReason`）。不这样的话，产物里 `pnpm gates`
+会在 `readFileSync` 的 ENOENT 堆栈上证伪成 FAIL —— 而产物首页「下一步」第 4 条写的正是它。
+反过来，模板本体缺 `options.json` 却没有小票时**照旧报错**：那是文件被误删，不能用「跳过」盖掉。
 
 在**模板本体**上直接跑会得到 5 条 `BLOCKED` —— 那是「没跑成」，不是「跑错了」：
 本仓库没初始化过，自然没有快照，也没有那三个 npm 脚本。所以：
@@ -332,8 +340,14 @@ node scripts/run-gates.mjs
   `report-uri` / `sandbox` 这类只能走响应头的指令也表达不了。这一条由 warn 规则 `security-x-ssg` 提示，
   出路是在托管方（Netlify / Vercel 的 headers、nginx 的 `add_header`、CDN 规则）把默认值抄过去。
   另外两个默认值值得知道：请求体上限 2 MB、限流 150 次 / 5 分钟（都可用 `security.requestSizeLimiter` /
-  `security.rateLimiter` 调），以及**生产构建会丢弃 `console` 与 `debugger`**（`security.removeLoggers`，
-  构建日志里那句 `drop: ['console','debugger']` 就是它）。
+  `security.rateLimiter` 调）。
+- **生产构建删日志这件事，默认配置其实做不到**：`nuxt-security` 的 `removeLoggers: true` 走的是
+  `vite.esbuild.drop`，而 Vite 8 的默认压缩器是 oxc —— 两个选项同时存在时 oxc 生效、esbuild 被忽略
+  （构建日志里那句 `Both esbuild and oxc options were set` 就是它）。实测：默认配置下
+  `console.log` 原样留在 `.output/public/_nuxt/*.js` 里。所以候选的 `config` 段传的是**对象**形态
+  `removeLoggers: { consoleType: ['log'] }` —— 它会换成 `unplugin-remove` 走**转译期**删除
+  （该插件 `apply: 'build'`，dev 不受影响）；实测 `console.log` 与 `debugger` 消失、`console.error` 保留。
+  这一行是候选里唯一一个 `security:` 顶层键，别删也别改回 `true`（B24 钉着）。
 - **Nuxt UI 的自托管字体默认是关的**：`@nuxt/ui` 会顺带注册 `@nuxt/fonts`，它在启动时就去抓
   `fonts.google.com` 的字体元数据。抓不到时（内网、断网、国内网络的常态）**不是降级而是整站 500**：
   dev 的 SSR worker 在未处理的 fetch 失败里退出，之后每个请求都是 `500 IPC connection closed`，
@@ -381,6 +395,12 @@ node scripts/run-gates.mjs
   安装脚本」直接变成安装中断。向导已为三个已知的候选声明了许可（`@nuxt/image` → `sharp`、
   `ant-design-vue` → `@simonwep/pickr` → `core-js`、`@nuxt/ui` → `reka-ui` → `vue-demi`）。
   升级依赖后用空目录 `pnpm add <候选依赖>` 看那句 `Ignored build scripts:`，或 `pnpm ignored-builds` 复核。
+- **五个入口脚本「是不是被直接运行」靠 `realpath` 判断**（`scripts/lib/entry.mjs`）：此前每个脚本
+  各写一份 `resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))`，而 `resolve()` 只做
+  字符串归一化、**不解析符号链接**，`import.meta.url` 却是 Node 内部已 realpath 的路径 —— 两边永不相等。
+  症状不是报错而是**静默什么都不做、退出码 0**：实测 `node /tmp/proj/scripts/init.mjs --selection …`
+  什么都没写就报成功（macOS 的 `/tmp` 就是 `/private/tmp` 的符号链接，CI 工作区、Docker 挂载同理）。
+  现在五个脚本共用一份判据，A5 会在符号链接路径下真跑一次 `--check` 钉住它。
 - **「Vitest 覆盖率」自带测试栈，而且报告目录要三处一起忽略**：多选组表达不了「A 依赖 B」
   （规则的 `when` 只能同组 OR / 跨组 AND，写不出「选了 coverage 却没选 test」），所以覆盖率候选
   把测试栈的 `deps` / `devDeps` / `files` 整套再声明一遍，由 `plan` 去重合并 —— 结果是不管只勾它

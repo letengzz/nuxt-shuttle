@@ -28,17 +28,50 @@
  *   node scripts/matrix.mjs --filter ui=nuxt-ui    只看某个取值命中的组合
  *
  * 退出码：0 全部符合预期 / 1 有组合失败 / 2 参数错误
+ *
+ * 产物仓库里会**跳过**（退出码 0）：`options.json` 是引导期文件，初始化时按白名单删了，
+ * 没有候选可枚举 —— 判据见 templateOnlySkipReason。
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 import { internals as engineInternals, planFromRaw } from './init.mjs';
+import { isDirectRun } from './lib/entry.mjs';
 
 const { OPTIONS_FILE, preflightTemplates } = engineInternals;
 
 /** 参与笛卡尔积的组：顺序即输出顺序 */
 const MATRIX_GROUPS = ['ui', 'preprocessor', 'atomic', 'render'];
+
+/** 候选清单本身是**引导期**文件：初始化时随向导一起删（WIZARD_FILES 里有它）。 */
+const OPTIONS_REL = join('server', 'utils', 'wizard', 'options.json');
+
+/* ------------------------------------------------------------------ *
+ * 产物仓库：没有候选可枚举
+ * ------------------------------------------------------------------ */
+
+/**
+ * 「这个仓库已经没有模板可枚举了吗」——是则返回原因，否则返回 null。
+ *
+ * 为什么需要它：matrix 与 selftest 都是**模板本体**的工具，两者都要读
+ * `server/utils/wizard/options.json` 与向导源码。产物仓库里这些文件已按白名单删除，
+ * 直接跑得到的是 `readFileSync` 的 ENOENT 堆栈（实测：`pnpm matrix` 退 1、
+ * `pnpm selftest` 退 1、`pnpm gates` 于是 PASS 4 / FAIL 2）。
+ * 而首页「下一步」第 4 条正好写着 `pnpm run gates` —— 每个产物仓库的第一次门禁
+ * 都是一屏红，且红的原因是「堆栈」而不是「代码坏了」。
+ *
+ * 判据必须**两个条件同时成立**，缺一不可：
+ *   ① 有 `template.config.json` —— 证明确实初始化过，这是产物仓库；
+ *   ② 没有 `options.json` —— 向导已被白名单删除。
+ * 只满足 ② 不满足 ① 的情况是「模板本体的文件被误删」，那种必须照旧报错：
+ * 用一个「跳过」把它盖掉，等于让真正的损坏静默通过（H7 那条断言的同一条纪律）。
+ */
+export function templateOnlySkipReason(root) {
+  if (!existsSync(join(root, 'template.config.json'))) return null;
+  if (existsSync(join(root, OPTIONS_REL))) return null;
+  return `这个仓库已经初始化过（template.config.json 在、${OPTIONS_REL} 已按白名单删除），`
+    + '没有候选可枚举 —— 全矩阵与引擎自测是模板本体的工具，产物仓库跳过。';
+}
 
 /* ------------------------------------------------------------------ *
  * 枚举
@@ -216,6 +249,16 @@ export function runCli(argv) {
   }
 
   const root = resolve(args.root ?? process.cwd());
+
+  // 产物仓库直接跳过：解释见 templateOnlySkipReason。
+  const skipReason = templateOnlySkipReason(root);
+  if (skipReason) {
+    process.stdout.write(
+      args.json ? `${JSON.stringify({ skipped: true, reason: skipReason }, null, 2)}\n` : `跳过：${skipReason}\n`,
+    );
+    return 0;
+  }
+
   const result = scan(root, { allowExperimental: args.forceExperimental, filter: args.filter });
 
   if (args.json) {
@@ -244,11 +287,8 @@ export function runCli(argv) {
   return result.failures.length ? 1 : 0;
 }
 
-/** 直接运行才执行；被 selftest import 时只提供函数 */
-const isDirectRun = process.argv[1]
-  && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
-
-if (isDirectRun) {
+/** 直接运行才执行；被 selftest import 时只提供函数（判据见 lib/entry.mjs） */
+if (isDirectRun(import.meta.url)) {
   try {
     process.exitCode = runCli(process.argv.slice(2));
   } catch (err) {

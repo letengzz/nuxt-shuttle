@@ -70,8 +70,9 @@ import {
 } from '../shared/wizard/sections.mjs';
 import { KEEP_FILES, WIZARD_FILES, isKeptPath } from '../shared/wizard/whitelist.mjs';
 import { runCli as engineCli, internals as engineInternals, parseArgs as engineParseArgs, safeJoin } from './init.mjs';
-import { enumerate, parseArgs as matrixParseArgs, scan as scanMatrix } from './matrix.mjs';
+import { enumerate, parseArgs as matrixParseArgs, scan as scanMatrix, templateOnlySkipReason } from './matrix.mjs';
 import { lineReader, runCommand } from './lib/proc.mjs';
+import { isDirectRun } from './lib/entry.mjs';
 import { capturingEmitter, cleanSandbox, ensureDir, exists, makeRepo, readText, runDir, sandboxRoot, writeJson } from './lib/sandbox.mjs';
 import { checkRequires, exitCodeFor, formatState, internals as gatesInternals, parseCommand } from './run-gates.mjs';
 import { parseArgs as verifyParseArgs, runVerify } from './verify.mjs';
@@ -143,7 +144,18 @@ function declarations(css, selector) {
  * ------------------------------------------------------------------ */
 
 const RUN_DIR = ensureDir(runDir());
-const OPTIONS = JSON.parse(readFileSync(join(TEMPLATE_ROOT, engineInternals.OPTIONS_FILE), 'utf8'));
+/**
+ * 产物仓库里没有 `options.json`（它是引导期文件，初始化时按白名单删了），
+ * 而这个模块在**导入期**就要读它 —— 不拦的话 `pnpm selftest` 得到的是
+ * `readFileSync` 的 ENOENT 堆栈，退出码 1（实测），而首页「下一步」第 4 条
+ * 写的正是 `pnpm run gates`（gates 里就有这条）。
+ * 判据见 matrix.mjs 的 templateOnlySkipReason；真正的跳过逻辑在 runSelftest 里，
+ * 这里只是让模块级的 BY_KEY / DEFAULTS 不至于炸（空清单下 normalizeSelection 返回 {}）。
+ */
+const TEMPLATE_ONLY_REASON = templateOnlySkipReason(TEMPLATE_ROOT);
+const OPTIONS = TEMPLATE_ONLY_REASON
+  ? { version: 0, groups: [], rules: [] }
+  : JSON.parse(readFileSync(join(TEMPLATE_ROOT, engineInternals.OPTIONS_FILE), 'utf8'));
 
 /** 每个用例要一份干净的仓库（用例会故意改坏文件，不能共用） */
 function freshRepo(label) {
@@ -253,18 +265,44 @@ function simulateInstalled(dir) {
     eq(await engineCli(['--root']), 2, '--root 缺值退出码');
   });
 
-  g.check('A5 三个脚本都带 isDirectRun 守卫', async () => {
-    for (const rel of ['scripts/init.mjs', 'scripts/verify.mjs', 'scripts/matrix.mjs']) {
+  g.check('A5 五个入口脚本共用 isDirectRun 判据，符号链接路径下也必须真的执行', async () => {
+    // 静态：五个脚本都要用 lib/entry.mjs 的共用实现。此前这五行是各写一份，
+    // 而那一份用 `resolve(argv[1])` 比路径 —— resolve 不解析符号链接，比的是字符串。
+    for (const rel of [
+      'scripts/init.mjs', 'scripts/verify.mjs', 'scripts/matrix.mjs',
+      'scripts/selftest.mjs', 'scripts/run-gates.mjs',
+    ]) {
       const text = readFileSync(join(TEMPLATE_ROOT, rel), 'utf8');
-      includes(text, 'isDirectRun', `${rel} 的守卫`);
+      includes(text, "from './lib/entry.mjs'", `${rel} 要 import 共用判据`);
+      includes(text, 'isDirectRun(import.meta.url)', `${rel} 的守卫`);
       includes(text, 'process.exitCode', `${rel} 应当用 exitCode 而不是 process.exit()`);
+      assert(!/resolve\(process\.argv\[1\]\)\s*===/.test(text), `${rel} 不许再手写「resolve 比路径」的判据`);
     }
+
+    // 动态（这才是重点）：把仓库放在一个**符号链接目录**后面再调用。
+    // 旧判据在这种情况下两边永远不相等 → 脚本静默什么都不做、退出码 0（实测 2026-12-04）。
+    // 对 `--check` 是少一次检查，对 `init --selection` 是「什么都没初始化却报告成功」。
+    // macOS 的 /tmp 就是 /private/tmp 的符号链接，CI 工作区与 Docker 挂载同理 —— 不是边角情形。
+    const repo = freshRepo('a5-symlink');
+    const link = join(RUN_DIR, 'a5-link');
+    try {
+      unlinkSync(link);
+    } catch {
+      // 上一次跑留下的链接（沙箱不自动删）
+    }
+    symlinkSync(repo, link);
+    const run = spawnSync(process.execPath, [join(link, 'scripts/init.mjs'), '--check'], { encoding: 'utf8' });
+    const text = `${run.stdout ?? ''}${run.stderr ?? ''}`;
+    // 未初始化的仓库：--check 必须报「找不到 template.config.json」并退 1。
+    assert(run.status !== 0, `符号链接路径下 --check 必须真的执行（退出码 ${run.status}，输出 ${JSON.stringify(text.slice(0, 120))}）`);
+    includes(text, 'template.config.json', '符号链接路径下也要给出「没初始化」的原因，而不是空输出');
+    unlinkSync(link);
   });
 
   g.check('A6 引擎脚本只用 node: 内置模块（零依赖）', async () => {
     const files = [
       'scripts/init.mjs', 'scripts/verify.mjs', 'scripts/matrix.mjs',
-      'scripts/lib/proc.mjs', 'scripts/lib/sandbox.mjs',
+      'scripts/lib/proc.mjs', 'scripts/lib/sandbox.mjs', 'scripts/lib/entry.mjs',
       'shared/wizard/plan.mjs', 'shared/wizard/sections.mjs',
       'shared/wizard/whitelist.mjs', 'shared/wizard/baseline.mjs',
     ];
@@ -2413,7 +2451,7 @@ function simulateInstalled(dir) {
     includes(uiConfig, "'**/assets/styles/ui-nuxt.css'", 'Nuxt UI 产物的 overrides 要覆盖 ui-nuxt.css');
   });
 
-  g.check('B24 安全响应头候选：零配置注册，SSG 下只提示不阻断', async () => {
+  g.check('B24 安全响应头候选：removeLoggers 用对象形态（Vite 8 下 true 是空转），SSG 只提示不阻断', async () => {
     // 多选组的新候选矩阵扫不到（MATRIX_GROUPS 只枚举 4 个单选组），只能按选择构造（同 B20）。
     const security = BY_KEY.get('modules').options.find((o) => o.value === 'security');
     assert(security, 'modules 组应有 security 候选');
@@ -2422,10 +2460,19 @@ function simulateInstalled(dir) {
     eq(security.modules, ['nuxt-security'], 'security 的 modules');
     eq(security.files, [], 'security 不需要生成文件');
     eq(security.css, [], 'security 不引入样式（没有 css 槽可落）');
-    // 刻意不带 config 段：候选的 config 全部拼进同一个 TEMPLATE:MODULE_OPTIONS 区间，
-    // 顶层键一旦重复（比如谁再写一个 build: / vite:），只有「同时勾选两个」那一刻才炸，
-    // 而矩阵枚举不到多选组。零配置恰好也是这个模块最省事的地方（B13 钉着这条）。
-    eq(security.config, undefined, 'security 不该带 config 段');
+    // 这一行 config 是有来历的，不是「顺手多配了一点」：
+    //   removeLoggers 的默认值 true 走 `vite.esbuild.drop`，而 Vite 8 的默认压缩器是 oxc ——
+    //   两者同时存在时 oxc 生效、esbuild 被忽略（构建日志那句 "Both esbuild and oxc options
+    //   were set" 就是它）。实测：默认配置下 console.log 原样留在 .output/public 的 chunk 里，
+    //   也就是说 README 原先承诺的「生产构建丢弃 console/debugger」是空转的。
+    //   传对象则换成 unplugin-remove 走**转译期**删除（插件 apply: 'build'，dev 不受影响）：
+    //   实测 console.log 与 debugger 消失、console.error 保留。
+    // 代价是 MODULE_OPTIONS 里多一个顶层键 `security` —— 键名唯一性由 B13 把关，别再往上加。
+    assert(security.config, 'security 必须带 config 段（removeLoggers 要换成对象形态）');
+    includes(security.config, 'security: {', 'config 段的顶层键是 security');
+    includes(security.config, 'removeLoggers: { consoleType:', 'removeLoggers 必须是对象形态');
+    assert(!/removeLoggers:\s*true/.test(security.config), 'removeLoggers: true 在 Vite 8 下空转，不许写回去');
+    // 变异对照②：把对象形态写回 true 必须被上面那条拦住（防有人「简化」成默认值）。
 
     const plan = ctxOf({ modules: ['security'], lintTools: [] }).plan;
     eq(plan.modules, ['nuxt-security'], '选中后模块进入 modules 数组');
@@ -2470,14 +2517,29 @@ function simulateInstalled(dir) {
     const { code, out } = await initRepo(dir, { ui: 'none', modules: ['security'], lintTools: [], engineering: [] });
     eq(code, 0, `初始化退出码（${out.text('error')}）`);
     includes(readText(dir, 'nuxt.config.ts'), "'nuxt-security'", '产物 nuxt.config.ts 的 modules 里要有 nuxt-security');
-    // 零配置的另一个含义：MODULE_OPTIONS 区间必须是空的（没有 security: {...} 要写）。
     // `--skip-install` 不会往 package.json 写 deps（既有语义），所以这里不比对依赖清单，
-    // 只认 nuxt.config.ts 里那段真实落盘的内容。
+    // 只认 nuxt.config.ts 里那段真实落盘的内容：modules 区间只有这一个模块，
+    // 而 MODULE_OPTIONS 区间里必须有那一行 removeLoggers（否则产物回到「console 留在生产包里」）。
+    const productConfig = readText(dir, 'nuxt.config.ts');
     eq(
-      readText(dir, 'nuxt.config.ts').match(/modules: \[([^\]]*)\]/)?.[1].trim(),
+      productConfig.match(/modules: \[([^\]]*)\]/)?.[1].trim(),
       "'nuxt-security'",
       'modules 区间只该有这一个模块（不夹带别的配置）',
     );
+    const moduleOptions = productConfig.match(
+      /\/\/ >>> TEMPLATE:MODULE_OPTIONS\n([\s\S]*?)\n\s*\/\/ <<< TEMPLATE:MODULE_OPTIONS/,
+    )?.[1] ?? '';
+    includes(moduleOptions, 'removeLoggers: { consoleType:', '产物 MODULE_OPTIONS 里必须落盘 removeLoggers 的对象形态');
+    // 变异对照②：把落盘内容里的对象形态改回 true，上面的判定必须报红 ——
+    // 防有人把候选「简化」回默认值后又悄悄回到空转状态。
+    const mutatedOptions = moduleOptions.replace("removeLoggers: { consoleType: ['log'] }", 'removeLoggers: true');
+    let mutationRed = false;
+    try {
+      includes(mutatedOptions, 'removeLoggers: { consoleType:', '变异：退回默认值');
+    } catch {
+      mutationRed = true;
+    }
+    assert(mutationRed, '变异：落盘内容退回 removeLoggers: true 时断言必须报红');
   });
 
   g.check('B25 Prettier 的忽略清单：引擎目录、生成物、marker 文件都不能被格式化', async () => {
@@ -3567,6 +3629,53 @@ function simulateInstalled(dir) {
     assert(exists(root, 'run-keep'), '本次运行的目录必须保留（失败时要进去看）');
     assert(exists(root, 'not-a-run'), '非 run-* 目录不在清理范围');
   });
+
+  g.check('F19 产物仓库里矩阵与自测友好跳过；模板本体文件被误删时仍必须报错', async () => {
+    // 实测背景（2026-12-04 第 22 轮）：产物仓库保留 `scripts/`（`check` / `verify` / `gates`
+    // 要用），`package.json` 手写区里也留着 `matrix` / `selftest` 两个脚本 —— 而它们要读的
+    // `options.json` 是引导期文件，初始化时已按白名单删除。于是产物里：
+    //   `pnpm matrix`   → ENOENT 堆栈、退 1
+    //   `pnpm selftest` → ENOENT 堆栈、退 1（死在**导入期**的顶层 readFileSync）
+    //   `pnpm gates`    → PASS 4 / FAIL 2 / BLOCKED 1
+    // 而首页「下一步」第 4 条写的正是 `pnpm run gates`：每个产物仓库的第一次门禁都是红的，
+    // 且红的原因是堆栈而不是「代码坏了」—— 这正是「选了就崩」那一族。
+    //
+    // 修法不是删脚本（`package.json` 手写区逐字节不动），而是让它们认得出「这里是产物仓库」：
+    // 判据必须两个条件同时成立，见 matrix.mjs 的 templateOnlySkipReason。
+    const product = freshRepo('f19');
+    const optionsRel = join('server', 'utils', 'wizard', 'options.json');
+
+    // ① 构造「已初始化的产物」形态：有小票、没有候选清单
+    writeJson(product, 'template.config.json', { schemaVersion: '1.0.0', plan: { picked: {} } });
+    unlinkSync(join(product, optionsRel));
+    const reason = templateOnlySkipReason(product);
+    assert(reason, '有 template.config.json 且没有 options.json 时必须判为「产物仓库」');
+    includes(reason, '没有候选可枚举', '跳过原因要说清「没有候选可枚举」，不能只写「跳过」');
+
+    // ② 矩阵：真跑一次进程（不是调函数），退出码 0 + 说明里带「跳过」
+    const matrixRun = spawnSync(process.execPath, [join(product, 'scripts/matrix.mjs'), '--root', product], {
+      encoding: 'utf8',
+    });
+    eq(matrixRun.status, 0, `产物里 matrix 的退出码（stderr：${(matrixRun.stderr ?? '').slice(0, 200)}）`);
+    includes(matrixRun.stdout, '跳过：', 'stdout 要明说跳过，不能静默退 0');
+    assert(!/ENOENT/.test(matrixRun.stderr ?? ''), '不许再甩 ENOENT 堆栈');
+
+    // ③ 自测：跑产物里那份**自己的**副本（TEMPLATE_ROOT 取自脚本位置，这才是真实路径）
+    const selftestRun = spawnSync(process.execPath, [join(product, 'scripts/selftest.mjs')], { encoding: 'utf8' });
+    eq(selftestRun.status, 0, `产物里 selftest 的退出码（stderr：${(selftestRun.stderr ?? '').slice(0, 300)}）`);
+    includes(selftestRun.stdout, '跳过：', 'selftest 也要明说跳过');
+    assert(!/ENOENT/.test(selftestRun.stderr ?? ''), 'selftest 不许在导入期就抛 ENOENT（原先正是死在这里）');
+
+    // ④ 反向对照（这条比 ②③ 更重要）：模板本体丢了 options.json 却**没有**小票 ——
+    //    那是文件被误删而不是产物，必须照旧报错；用「跳过」盖掉等于让真正的损坏静默通过。
+    unlinkSync(join(product, 'template.config.json'));
+    eq(templateOnlySkipReason(product), null, '没有小票时不许判为产物仓库');
+    const brokenRun = spawnSync(process.execPath, [join(product, 'scripts/matrix.mjs'), '--root', product], {
+      encoding: 'utf8',
+    });
+    assert(brokenRun.status !== 0, '模板本体缺 options.json 时必须失败退出，不能被「跳过」掩盖');
+    assert(!/跳过：/.test(brokenRun.stdout ?? ''), '这种情况不许打印跳过');
+  });
 }
 
 /* ================================================================== *
@@ -3829,7 +3938,7 @@ function printHelp() {
     '  -h, --help      显示本帮助',
     '',
     `沙箱目录：${RUN_DIR}`,
-    '退出码：0 全绿 / 1 有失败 / 2 参数错误',
+    '退出码：0 全绿 / 1 有失败 / 2 参数错误（在已初始化的产物仓库里跳过并返回 0 —— 那里没有向导代码可测）',
   ].join('\n')}\n`);
 }
 
@@ -3866,6 +3975,15 @@ export async function runSelftest(argv) {
   }
   if (args.help) {
     printHelp();
+    return 0;
+  }
+
+  // 产物仓库里没有向导源码（初始化时按白名单删了），一条断言都跑不起来。
+  // 判据与 matrix 共用同一份（templateOnlySkipReason），两处不可能漂移：
+  // 只满足「没有 options.json」而不满足「有 template.config.json」时**不跳过** ——
+  // 那是模板本体的文件被误删，必须照旧报错。
+  if (TEMPLATE_ONLY_REASON) {
+    process.stdout.write(`跳过：${TEMPLATE_ONLY_REASON}\n`);
     return 0;
   }
   if (args.cleanSandbox) {
@@ -3945,10 +4063,9 @@ export async function runSelftest(argv) {
   return 0;
 }
 
-const isDirectRun = process.argv[1]
-  && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
-if (isDirectRun) {
+
+if (isDirectRun(import.meta.url)) {
   runSelftest(process.argv.slice(2))
     .then((code) => {
       process.exitCode = code;
