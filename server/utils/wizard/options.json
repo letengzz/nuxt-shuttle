@@ -632,8 +632,8 @@
         {
           "value": "security",
           "label": "安全响应头（nuxt-security）",
-          "desc": "CSP / HSTS / COOP / CORP 等一整套安全头，零配置即生效",
-          "note": "nuxt-security v2：SSR 与 SPA 每请求生成 CSP nonce 并注入到脚本标签；请求体上限 2 MB、限流 150 次 / 5 分钟、生产构建丢弃 console 与 debugger 都是它的默认值（README 已知边界有说明）",
+          "desc": "CSP / HSTS / COOP / CORP 等一整套安全头，默认配置即生效",
+          "note": "nuxt-security v2：SSR 与 SPA 每请求生成 CSP nonce 并注入到脚本标签；请求体上限 2 MB、限流 150 次 / 5 分钟是它的默认值。生产构建会删掉 console.log 与 debugger（保留 console.warn / error）—— 这是候选里那一行 removeLoggers 干的活，别删（README 已知边界有说明）",
           "deps": [
             "nuxt-security"
           ],
@@ -642,7 +642,8 @@
             "nuxt-security"
           ],
           "files": [],
-          "css": []
+          "css": [],
+          "config": "security: {\n  // removeLoggers 的默认值 true 走的是 esbuild 的 drop，而 Vite 8 的默认压缩器是 oxc：\n  // 两个选项同时存在时 oxc 生效、esbuild 被忽略（构建日志里那句\n  // \"Both esbuild and oxc options were set\" 就是它，实测 console.log 仍留在产物 chunk 里）。\n  // 传一个对象则会换成 unplugin-remove 走**转译期**删除（该插件 apply: 'build'，\n  // dev 不受影响）：实测 console.log 与 debugger 消失、console.error 保留。\n  removeLoggers: { consoleType: ['log'] },\n},"
         }
       ]
     },
