@@ -1841,29 +1841,51 @@ function simulateInstalled(dir) {
 
   g.check('B13 候选的 config 段落顶层键互不重复（都拼进同一个 MODULE_OPTIONS 区间）', async () => {
     // 所有候选的 config 是**拼在一起**塞进 TEMPLATE:MODULE_OPTIONS 的：
-    // 两个候选都写 `build: {...}` 时，拼出来就是对象字面量里的重复键，
+    // 两个能同时选中的候选都写 `build: {...}` 时，拼出来就是对象字面量里的重复键，
     // TS 报错之前 JSON 也看不出来 —— 只有真的构建才会炸，而且只在「同时选了两个」时炸。
     // 矩阵只枚举 4 个单选组、多选取默认值，所以这条必须单独盯。
-    const topKeys = (options) => {
-      const seen = new Map();
-      const dups = [];
+    //
+    // 唯一的例外是**同一个单选组**里的互斥候选：arco 与 tdesign 都是 ui 组的 radios，
+    // 一辈子不可能同时出现在一次选择里，各自写 `build:` 是安全的（tdesign 的 transpile
+    // 是 dev 必需，见 B26）。判断依据是「能否同时被选中」，不是「键是否同名」——
+    // 同一个**多选**组里两个候选写同一个键仍然会撞（它们可以一起勾）。
+    const conflictsOf = (options) => {
+      const byKey = new Map();
       for (const grp of options.groups) {
         for (const opt of grp.options) {
           if (!opt.config) continue;
           const match = /^\s*([A-Za-z_$][\w$]*)\s*:/.exec(opt.config);
           assert(match, `${opt.value} 的 config 不是「键: 值」的形式`);
-          const key = match[1];
-          if (seen.has(key)) dups.push(`${key}（${seen.get(key)} 与 ${opt.value}）`);
-          else seen.set(key, opt.value);
           assert(/,\s*$/.test(opt.config), `${opt.value} 的 config 必须以逗号结尾（会被直接拼进对象字面量）`);
+          const key = match[1];
+          if (!byKey.has(key)) byKey.set(key, []);
+          byKey.get(key).push({ key, group: grp.key, multiple: Boolean(grp.multiple), value: opt.value });
         }
       }
-      return dups;
+      const problems = [];
+      for (const [key, entries] of byKey) {
+        if (entries.length < 2) continue;
+        const sameSingleGroup = entries.every((e) => e.group === entries[0].group && !e.multiple);
+        if (!sameSingleGroup) {
+          problems.push(`${key}（${entries.map((e) => `${e.group}/${e.value}`).join(' 与 ')}）`);
+        }
+      }
+      return problems;
     };
 
-    eq(topKeys(OPTIONS), [], '重复的顶层配置键');
+    eq(conflictsOf(OPTIONS), [], '重复的顶层配置键');
 
-    // 变异对照：给两个候选塞同一个键，检查必须报出来 —— 证明这条真的在比对。
+    // 负向对照：ui 组现在确实有两份 `build:`（arco 与 tdesign），必须被判为「不冲突」——
+    // 否则上一条等于「只要同名就放行」的假绿。
+    const buildOwners = OPTIONS.groups
+      .flatMap((grp) => grp.options.filter((opt) => /^\s*build\s*:/.test(opt.config ?? '')).map((opt) => `${grp.key}/${opt.value}`));
+    assert(buildOwners.length >= 2, `ui 组应有多份 build: 配置（实际 ${buildOwners.join(',')}）`);
+    assert(
+      buildOwners.every((owner) => owner.startsWith('ui/')),
+      `build: 只允许出现在 ui 这一个单选组里（实际 ${buildOwners.join(',')}）`,
+    );
+
+    // 变异对照一：把 arco 的 config 换成 `site:`（与 modules/seo 撞）—— 跨组必须报出来。
     const mutated = {
       ...OPTIONS,
       groups: OPTIONS.groups.map((grp) => ({
@@ -1873,7 +1895,19 @@ function simulateInstalled(dir) {
           : opt)),
       })),
     };
-    assert(topKeys(mutated).length > 0, '变异：重复键必须被这条断言抓到');
+    assert(conflictsOf(mutated).length > 0, '变异：跨组重复键必须被这条断言抓到');
+
+    // 变异对照二：把 ui 里的 build: 复制到一个**多选**组的候选上 —— 两者可以一起勾选，
+    // 同样是真冲突。证明「同组豁免」不会把多选组的重复键一起放过。
+    const crossMultiple = {
+      ...OPTIONS,
+      groups: OPTIONS.groups.map((grp) => (grp.key === 'modules'
+        ? { ...grp, options: grp.options.map((opt, index) => (index === 0
+          ? { ...opt, config: 'build: { transpile: [] },' }
+          : opt)) }
+        : grp)),
+    };
+    assert(conflictsOf(crossMultiple).length > 0, '变异：多选组与单选组撞同一个键必须被抓住');
   });
 
   g.check('B14 stylelint 配置 extends 的包必须是直接 devDependency', async () => {
@@ -2419,6 +2453,78 @@ function simulateInstalled(dir) {
     const plainRun = await initRepo(plain, { ui: 'none', lintTools: [], engineering: [] });
     eq(plainRun.code, 0, `初始化退出码（${plainRun.out.text('error')}）`);
     assert(!existsSync(join(plain, '.prettierignore')), '没勾 Prettier 却生成了 .prettierignore');
+  });
+
+  g.check('B26 TDesign 候选：样式必须取 dist 全量入口，暗色不会跟着 Color Mode 走', async () => {
+    // 无官方 Nuxt 模块的组件库（arco 同款姿势：插件全局注册 + 一个样式入口），
+    // 但 tdesign 有两个实测出来的坑：
+    //   ① 包里确实有 `es/style/index.css`，名字看着正是「组件样式入口」，实际只有 --td-* 变量
+    //      与滚动条基类（19 KB），一个 `.t-button` 都没有；真正带组件样式的是 `dist/tdesign.css`
+    //      （519 KB）。抄文档的 es 入口 = 组件全裸，而且不报任何错。
+    //   ② 它的暗色由 `:root[theme-mode='dark']` 驱动（dist/tdesign.css 第 185 行起），
+    //      而 Color Mode 只挂 `.dark` 类 → 同选时一半界面变深、组件仍是亮的。
+    const tdesign = BY_KEY.get('ui').options.find((o) => o.value === 'tdesign');
+    assert(tdesign, 'ui 组应有 tdesign 候选');
+    eq(tdesign.deps, ['tdesign-vue-next'], 'tdesign 的 deps');
+    eq(tdesign.modules, [], 'tdesign 没有官方 Nuxt 模块，不该写进 modules');
+    eq(tdesign.files, ['app/plugins/tdesign.ts'], 'tdesign 需要插件文件做全局注册');
+    eq(tdesign.css.map((c) => c.path), ['tdesign-vue-next/dist/tdesign.css'], '样式入口必须落在 dist 全量文件上');
+    eq(tdesign.css.map((c) => c.slot), ['ui'], '样式落 ui 槽（业务样式之前、原子化 base 之后）');
+    // config 必须有，而且必须是 transpile —— 这条是 dev 实测出来的，别删：
+    // 生产构建（nuxt build + node .output/server/index.mjs）不需要它，<t-button> 照样渲染成
+    // <button class="t-button ...">；但 `pnpm dev` 下这个包被外部化，它的 ESM 入口
+    // es/index.mjs 顶部的 `import './style/index.css'` 由 Node 直接加载 →
+    // ERR_UNKNOWN_FILE_EXTENSION（500），首页白屏。transpile 让 Vite 接管，dev 与 build 都正常。
+    // `build:` 这个顶层键 arco 也在用，两者同属 ui 单选组、不可能同时选中，
+    // B13 按「能否同时被选中」判定，允许这种重复。
+    includes(tdesign.config ?? '', 'build:', 'tdesign 需要 build: 段（transpile）');
+    includes(tdesign.config ?? '', "transpile: ['tdesign-vue-next']", 'transpile 列表里要有 tdesign-vue-next');
+
+    const plugin = readFileSync(join(TEMPLATE_ROOT, 'scripts/templates/generated/app/plugins/tdesign.ts'), 'utf8');
+    includes(plugin, "from 'tdesign-vue-next'", '插件模板要从 tdesign-vue-next 引入');
+    includes(plugin, 'vueApp.use(TDesign)', '插件模板要把组件库挂到 vueApp 上');
+    assert(!plugin.includes('ArcoVue'), '插件模板不能是 arco 的副本');
+
+    const hitIds = (options, raw) =>
+      validateSelection(options, normalizeSelection(options, raw), { allowExperimental: false })
+        .map((item) => item.rule);
+    eq(
+      hitIds(OPTIONS, { ui: 'tdesign' }).filter((id) => id.startsWith('tdesign')),
+      [],
+      '只选组件库时不该有暗色提示',
+    );
+    assert(
+      hitIds(OPTIONS, { ui: 'tdesign', modules: ['color-mode'] }).includes('tdesign-x-color-mode'),
+      '与 Color Mode 同选时必须提示「暗色不会联动」',
+    );
+    const rule = OPTIONS.rules.find((r) => r.id === 'tdesign-x-color-mode');
+    eq(rule.level, 'warn', 'tdesign-x-color-mode 的级别（能跑，只是不同步，不能 block）');
+    includes(rule.message, 'theme-mode', '提示要点名真正的驱动属性，别只说「不联动」');
+    includes(rule.message, '出路：', '提示里要给出可操作的出路');
+
+    // 变异对照：把 when.ui 换成 arco，tdesign 就不该再命中 —— 证明这条在看选择本身。
+    const mutated = {
+      ...OPTIONS,
+      rules: OPTIONS.rules.map((r) => (r.id === 'tdesign-x-color-mode' ? { ...r, when: { ...r.when, ui: 'arco' } } : r)),
+    };
+    eq(
+      hitIds(mutated, { ui: 'tdesign', modules: ['color-mode'] }).filter((id) => id === 'tdesign-x-color-mode'),
+      [],
+      '变异：规则的 ui 不再匹配 tdesign 时应失配',
+    );
+
+    // 走一遍真引擎：插件文件要真的落盘、css 要真的进 nuxt.config 的 TEMPLATE:CSS 区间。
+    const dir = freshRepo('b26');
+    const { code, out } = await initRepo(dir, { ui: 'tdesign', modules: ['color-mode'], lintTools: [], engineering: [] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    assert(existsSync(join(dir, 'app/plugins/tdesign.ts')), '产物里没有 app/plugins/tdesign.ts');
+    eq(readText(dir, 'app/plugins/tdesign.ts'), plugin, '产物里的插件文件应与模板逐字节一致');
+    includes(readText(dir, 'nuxt.config.ts'), 'tdesign-vue-next/dist/tdesign.css', 'nuxt.config.ts 的 css 里要有 tdesign 样式');
+    includes(
+      readText(dir, 'nuxt.config.ts'),
+      "transpile: ['tdesign-vue-next']",
+      'nuxt.config.ts 的 MODULE_OPTIONS 里要有 transpile（否则 pnpm dev 500）',
+    );
   });
 }
 
@@ -3192,7 +3298,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 18, '规则总数');
+    eq(OPTIONS.rules.length, 19, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));
@@ -3263,8 +3369,8 @@ function simulateInstalled(dir) {
       .map((key) => BY_KEY.get(key).options.length)
       .reduce((a, b) => a * b, 1);
     eq(combos.length, expected, '组合数');
-    eq(combos.length, 288, '名义组合数（与文档一致）');
-    eq(new Set(combos.map((c) => describeSelection(OPTIONS, normalizeSelection(OPTIONS, c)))).size, 288, '组合应当互不相同');
+    eq(combos.length, 336, '名义组合数（与文档一致）');
+    eq(new Set(combos.map((c) => describeSelection(OPTIONS, normalizeSelection(OPTIONS, c)))).size, 336, '组合应当互不相同');
 
     // 门禁清单里写的组合数也是「文档事实」：ui 组加一个候选后，gates.json 的 why 还写着
     // 「240 个组合」——它不是错别字，而是一条本该帮后来者判断「矩阵扫得全不全」的说明
@@ -3276,10 +3382,10 @@ function simulateInstalled(dir) {
     eq(Number(mentioned[1]), combos.length, 'gates.json 里写的组合数');
   });
 
-  g.check('G2 全矩阵扫描：224 有效 / 64 阻断 / 0 失败', async () => {
+  g.check('G2 全矩阵扫描：272 有效 / 64 阻断 / 0 失败', async () => {
     const result = scanMatrix(SHARED_REPO, {});
-    eq(result.nominal, 288, '名义组合数');
-    eq(result.valid, 224, '有效组合数');
+    eq(result.nominal, 336, '名义组合数');
+    eq(result.valid, 272, '有效组合数');
     eq(result.blocked, 64, '阻断组合数');
     eq(result.experimental, 48, '其中实验性阻断数');
     eq(result.failures.length, 0, `失败组合：${JSON.stringify(result.failures.slice(0, 3))}`);
@@ -3288,7 +3394,7 @@ function simulateInstalled(dir) {
 
   g.check('G3 解除实验性后有效集扩大（Vuetify 48 种回到可选）', async () => {
     const result = scanMatrix(SHARED_REPO, { allowExperimental: true });
-    eq(result.valid, 272, '允许实验性时的有效组合数');
+    eq(result.valid, 320, '允许实验性时的有效组合数');
     eq(result.blocked, 16, '允许实验性时的阻断组合数');
     eq(result.failures.length, 0, '失败组合');
   });

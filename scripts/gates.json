@@ -23,7 +23,7 @@
       "id": "matrix",
       "cmd": "node scripts/matrix.mjs --dry-run-all",
       "doc": true,
-      "why": "全矩阵：288 个组合逐个算计划并核对模板齐全（漏一个模板就是用户点了那个选项才炸）",
+      "why": "全矩阵：336 个组合逐个算计划并核对模板齐全（漏一个模板就是用户点了那个选项才炸）",
       "owner": "template",
       "timeoutSec": 120,
       "weight": 3,
