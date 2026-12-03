@@ -312,7 +312,10 @@ node scripts/run-gates.mjs
   Prettier 扫到它是 JSON 解析错误，整条 `pnpm format` 直接退 2，连「哪些文件没格式化」都打印不出来。
   `nuxt.config.ts` 也被排除：它的 marker 区间由引擎按固定形态渲染，`printWidth` 调小后 Prettier 会把
   `css: [...]` 拆成多行，之后 `pnpm run check`（`init --check`）就报三处「区间内容与快照不一致」——
-  纯格式化引起的假漂移。样式目录（归 Stylelint）、基线首页（中文长句会被折行并在标点后补空格）
+  纯格式化引起的假漂移。两份引擎渲染的 lint 配置（`eslint.config.mjs` / `stylelint.config.mjs`）同理：
+  它们的布局是 `printWidth` 的函数（`extends` 折几行、规则里的对象数组是否展开），80 / 100 / 120
+  三种取值下是三种规范形态，不可能同时等于 Prettier 的输出 —— 不排除的话，新产物第一次
+  `pnpm format` 就会改动它们（实测两份都会被重排）。样式目录（归 Stylelint）、基线首页（中文长句会被折行并在标点后补空格）
   与产品 README 同理，都在清单里，想放开就删掉对应那行。B25 钉着这份清单，含变异对照。
 - **设备检测在 SSG 下只能按默认 UA 预渲染**：`@nuxtjs/device` 跑 `pnpm generate` 时只能拿
   `device.defaultUserAgent`（默认一台桌面 Chrome），所以移动端首屏会先渲染桌面布局、脚本就位后再闪成移动端。
@@ -335,6 +338,25 @@ node scripts/run-gates.mjs
   （19 KB，只有 `--td-*` 变量与滚动条基类）——换成后者是「组件全裸但不报任何错」。
   构建日志里那句 `[vite:css][postcss] Invalid CSS calculation type` 来自它自身 CSS 的
   `calc(336px - var(--td-comp-margin-l) * 2 - 0)`，不影响产物。
+- **`dark:` 工具类不会跟着 Color Mode 的开关走**：Tailwind 4 的 `dark:` 变体默认编译成
+  `@media (prefers-color-scheme: dark)`（实测产物 CSS 里 `.dark\:bg-slate-900` 就包在这条媒体查询里），
+  而 Color Mode 切换的是 `<html>` 上的 `.dark` / `.light` 类 —— 于是「点一下切到深色」只改了 tokens 的
+  语义色，组件里所有 `dark:` 一动不动；而且在系统本身是深色的机器上看不出问题，只有一部分用户能复现。
+  出路是在 `app/assets/styles/tailwind.css` 的 `@theme` 之后加一行
+  `@custom-variant dark (&:where(.dark, .dark *));`（实测同一选择器会变成
+  `.dark\:bg-slate-900:where(.dark,.dark *)`，暗色改由类驱动，跟随系统那条路由 tokens 的媒体查询继续兜着）。
+  同选时由 warn 规则 `tailwind-x-color-mode` 提示。
+- **混合渲染的基线把 `/admin/**` 关掉了 SSR**：`TEMPLATE:RENDER` 里给的两条 routeRules 是
+  「首页预渲染 + 后台 SPA」，而后台页面在 SEO 模块眼里仍是「可索引页」，于是 `pnpm dev` / `pnpm build`
+  每次都会打印 `SSR is disabled for indexable pages matching /admin/**`。后台确实不公开，就把那条写成
+  `'/admin/**': { ssr: false, robots: false }`（SEO 模块自带 `@nuxtjs/robots`，实测警告随之消失）；
+  将来要公开就改回 `ssr: true`。同选时由 warn 规则 `seo-x-hybrid` 提示。
+- **`i18n` + `seo` 会提示「lang 把所有 locale 钉成一种语言」**：手写区的
+  `app.head.htmlAttrs.lang: 'zh-CN'` 被 nuxt-seo-utils 的 `validateAppHead` 判为可疑。实测这条偏保守 ——
+  i18n 会按各 locale 自己的 `language` 覆写它（`/` → `zh-CN`、`/en` → `en-US`），删掉那一行行为不变、
+  提示消失（`nuxt.config.ts` 手写区已就地注明）。这条**没有**做成规则：规则的 `when` 只能表达
+  「同一个组里任选其一（OR）」，写不出「同时勾了 i18n 与 seo」，硬写会在只选 i18n 时误报；
+  要让它成为规则得先给 `when` 加「同组全含」语义（见 `.workbuddy/prompts/feature-backlog.md`）。
 - **依赖不写版本，等于把产物交给上游的 major**：2026-12 实测两处 —— `typescript` 装到 7.x 后
   `vue-tsc` 3.3 通过 `typescript/lib/*` 深层路径加载失败（选了严格模式时 `pnpm typecheck` 必红）；
   `eslint` 装到 10.x 后 typescript-eslint 8 的解析器不生效（`.ts` 一屏 `Parsing error`）。

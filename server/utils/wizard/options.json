@@ -1130,6 +1130,28 @@
         ]
       },
       "message": "nuxt-security 的核心是「在服务端给每个响应加头」，而 SSG 的产物只有 .output/public 里的静态文件，没有任何进程能发响应头 —— 实测 .output/public/index.html 里只有一条 <meta http-equiv=\"Content-Security-Policy\">，HSTS / X-Frame-Options / X-Content-Type-Options / COOP / CORP 全部消失。而且这条 meta CSP 用的是脚本 sha256 哈希而不是 nonce（构建期定死的 nonce 写进 HTML 等于没有），meta 也表达不了 frame-ancestors / report-uri / sandbox 这类只能走响应头的指令。出路：把安全头写进托管平台（Netlify / Vercel 的 headers 配置、nginx 的 add_header、CDN 的响应头规则），把 nuxt-security 的默认值抄过去；或者改用 SSR / 混合渲染，让 Nitro 来发这些头。不改的后果是「勾了安全模块、线上裸奔」—— 最需要安全头的静态站反而是最没有的那类。"
+    },
+    {
+      "id": "tailwind-x-color-mode",
+      "level": "warn",
+      "when": {
+        "atomic": "tailwind",
+        "modules": [
+          "color-mode"
+        ]
+      },
+      "message": "两套暗色机制用的不是同一个开关：Tailwind 4 的 `dark:` 变体默认编译成 `@media (prefers-color-scheme: dark)`（实测产物 CSS 里 `.dark\\:bg-slate-900` 就包在这条媒体查询里），而 Color Mode 切换的是 <html> 上的 `.dark` / `.light` 类。于是「点一下切到深色」只对 tokens 的语义色生效，组件里所有 `dark:` 工具类纹丝不动 —— 而且在系统本身是深色的机器上看起来又是对的，问题只在一部分用户那里复现。出路：在 app/assets/styles/tailwind.css 的 `@theme` 之后加一行 `@custom-variant dark (&:where(.dark, .dark *));`（实测：同一选择器会变成 `.dark\\:bg-slate-900:where(.dark,.dark *)`，暗色改由类驱动，跟随系统的路径由 tokens.css 里的媒体查询继续兜着）；或者干脆不用 `dark:`，改用 tokens 的语义色（如 `bg-[var(--bg-subtle)]`）。不改的后果是深色模式「只生效一半」：页面底色变了，卡片和按钮还是亮的。"
+    },
+    {
+      "id": "seo-x-hybrid",
+      "level": "warn",
+      "when": {
+        "render": "hybrid",
+        "modules": [
+          "seo"
+        ]
+      },
+      "message": "混合渲染的基线 routeRules 是「首页预渲染 + `/admin/**` 关掉 SSR」，而 SEO 模块（nuxt-seo-utils）每次启动都会检查一遍 app.head 与 routeRules，并对「可索引页关闭了 SSR」给出警告：`SSR is disabled for indexable pages matching /admin/**` —— 在它的默认假设里，没被标记为私有的路由都可能被爬虫抓到，而爬虫拿到的只是一个空壳。出路：后台确实不需要被索引，就把那条规则写成 `'/admin/**': { ssr: false, robots: false }`（SEO 模块已自带 @nuxtjs/robots，`robots: false` 会输出 noindex，实测警告随之消失）；后台只是暂时没写好、将来要公开，就把 `ssr` 改回 true，走普通 SSR。不改的后果是每次 `pnpm dev` / `pnpm build` 都打印一段警告，而「/admin 到底该不该被索引」这个决定被留在了默认值里。"
     }
   ]
 }

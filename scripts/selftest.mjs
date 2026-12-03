@@ -2419,7 +2419,10 @@ function simulateInstalled(dir) {
     //   ② `nuxt.config.ts` 的 marker 区间由引擎按固定形态渲染。printWidth=80 时 Prettier 会把
     //      `css: [...]` 拆成多行，之后 `pnpm run check`（`init --check`）报 TEMPLATE:CSS 等
     //      三处「区间内容与快照不一致」—— 纯格式化引起的假漂移，没有任何人改坏文件；
-    //   ③ `.nuxt` / `.output` / `template.config.json` 是机器产物，更不该被格式化。
+    //   ③ `.nuxt` / `.output` / `template.config.json` 是机器产物，更不该被格式化；
+    //   ④ 两份引擎渲染的 lint 配置（eslint / stylelint）的布局是 printWidth 的函数：
+    //      `extends` 数组折几行、规则里的对象数组是否展开，80 / 100 / 120 三种取值下是三种
+    //      规范形态，不可能同时等于 Prettier 的输出 —— 不排除就「新产物第一次 pnpm format 就变脏」。
     const prettier = BY_KEY.get('lintTools').options.find((o) => o.value === 'prettier');
     assert(prettier, 'lintTools 组应有 prettier 候选');
     includes(prettier.files ?? [], '.prettierignore', 'prettier 候选要带上 .prettierignore');
@@ -2429,17 +2432,31 @@ function simulateInstalled(dir) {
     const audit = (text) => {
       const rows = text.split('\n').map((row) => row.trim());
       const problems = [];
-      for (const entry of ['.nuxt', '.output', 'scripts/**', 'shared/**', 'nuxt.config.ts', 'template.config.json']) {
+      for (const entry of [
+        '.nuxt',
+        '.output',
+        'scripts/**',
+        'shared/**',
+        'nuxt.config.ts',
+        'template.config.json',
+        'eslint.config.mjs',
+        'stylelint.config.mjs',
+      ]) {
         if (!rows.includes(entry)) problems.push(`缺忽略项 ${entry}`);
       }
       return problems;
     };
-    eq(audit(template), [], '.prettierignore 应覆盖引擎目录 / 生成物 / marker 文件');
+    eq(audit(template), [], '.prettierignore 应覆盖引擎目录 / 生成物 / marker 文件 / 引擎渲染的 lint 配置');
 
     // 变异对照：摘掉 scripts/** → 审计必须报红（证明它真的在逐条比，而不是恒返回空）
     assert(
       audit(template.replace(/^scripts\/\*\*$/m, '')).length > 0,
       '变异：摘掉 scripts/** 后审计必须报红',
+    );
+    // 第二处变异：摘掉引擎渲染的 lint 配置那两行 → 同样必须报红。
+    assert(
+      audit(template.replace(/^eslint\.config\.mjs$/m, '')).length > 0,
+      '变异：摘掉 eslint.config.mjs 后审计必须报红',
     );
 
     // 真引擎：产物根目录要真的多出这份文件（它是原样复制的模板）。
@@ -2525,6 +2542,68 @@ function simulateInstalled(dir) {
       "transpile: ['tdesign-vue-next']",
       'nuxt.config.ts 的 MODULE_OPTIONS 里要有 transpile（否则 pnpm dev 500）',
     );
+  });
+
+  g.check('B27 规则的 when 必须指向真实存在的组与取值（写错枚举 = 这条规则永远不出现）', async () => {
+    // when 是「组键 → 取值」的映射：组键之间是 AND，同一个组里的数组取值之间是 OR。
+    // 组键或取值写错**不会报任何错**，症状只是「这条规则从不出现」——
+    // 更麻烦的是 R1 用 sampleFor 从 when 反推样本，两边一起写错就互相掩盖。
+    // 真踩过的同类：'color-mode' 写成 'colormode'、'atomic' 写成 'atomics'。
+    const audit = (options) => {
+      const problems = [];
+      for (const rule of options.rules) {
+        for (const [key, expect] of Object.entries(rule.when ?? {})) {
+          const group = options.groups.find((item) => item.key === key);
+          if (!group) {
+            problems.push(`${rule.id}: 未知组 ${key}`);
+            continue;
+          }
+          const values = group.options.map((item) => item.value);
+          for (const value of Array.isArray(expect) ? expect : [expect]) {
+            if (!values.includes(value)) problems.push(`${rule.id}: ${key} 没有取值 ${value}`);
+          }
+        }
+      }
+      return problems;
+    };
+    eq(audit(OPTIONS), [], '规则条件里的组 / 取值');
+
+    // 两处变异：未知组、未知取值 —— 审计都必须报红（证明它不是恒返回空数组）。
+    const withRule = (when) => ({
+      ...OPTIONS,
+      rules: [...OPTIONS.rules, { id: 'b27-bogus', level: 'info', when, message: 'x' }],
+    });
+    assert(audit(withRule({ atomics: 'tailwind' })).length === 1, '变异：未知组必须报红');
+    assert(audit(withRule({ modules: ['colormode'] })).length === 1, '变异：未知取值必须报红');
+
+    // 这两条新规则的真实不变量是「两侧同时选中」，不是「沾一个就算」—— 各配一条负向对照。
+    const hitIds = (raw) =>
+      validateSelection(OPTIONS, normalizeSelection(OPTIONS, raw), { allowExperimental: false }).map((item) => item.rule);
+    const base = { modules: [], engineering: [], lintTools: [] };
+    assert(
+      hitIds({ ...base, atomic: 'tailwind', modules: ['color-mode'] }).includes('tailwind-x-color-mode'),
+      'tailwind + color-mode 要提示「dark: 变体不跟 .dark 类走」',
+    );
+    assert(
+      !hitIds({ ...base, atomic: 'tailwind' }).includes('tailwind-x-color-mode'),
+      '只选 tailwind（没勾 color-mode）不该提示',
+    );
+    assert(
+      hitIds({ ...base, render: 'hybrid', modules: ['seo'] }).includes('seo-x-hybrid'),
+      'hybrid + seo 要提示「/admin 关掉 SSR 会被当成可索引页」',
+    );
+    assert(
+      !hitIds({ ...base, render: 'ssr', modules: ['seo'] }).includes('seo-x-hybrid'),
+      'SSR + seo 不该提示',
+    );
+
+    // 文案必须点名可操作的那一处（都是「能跑但不对」，所以只能是 warn，不能 block）。
+    const tailwindRule = OPTIONS.rules.find((rule) => rule.id === 'tailwind-x-color-mode');
+    eq(tailwindRule.level, 'warn', 'tailwind-x-color-mode 的级别');
+    includes(tailwindRule.message, '@custom-variant', '提示里要给出真实可用的那一行修法');
+    const seoRule = OPTIONS.rules.find((rule) => rule.id === 'seo-x-hybrid');
+    eq(seoRule.level, 'warn', 'seo-x-hybrid 的级别');
+    includes(seoRule.message, 'robots: false', '提示里要给出「标记为不索引」的修法');
   });
 }
 
@@ -3298,7 +3377,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 19, '规则总数');
+    eq(OPTIONS.rules.length, 21, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));
