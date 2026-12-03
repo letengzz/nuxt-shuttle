@@ -368,6 +368,29 @@
           "css": []
         },
         {
+          "value": "coverage",
+          "label": "Vitest 覆盖率",
+          "desc": "在测试栈之上加 @vitest/coverage-v8，一条命令出文本 + HTML 覆盖率",
+          "note": "自带 Vitest 测试栈（与「Vitest 测试栈」同选时自动合并，不会装两遍）：没有测试就无从谈覆盖率，所以只勾这一项也会一并生成 vitest.config.ts 与示例用例，产物不会停在「装了插件却没有脚本」的半截状态。报告落在 coverage/（已在 .gitignore、.prettierignore 与 stylelint 的 ignoreFiles 里排除）",
+          "deps": [
+            "pinia"
+          ],
+          "devDeps": [
+            "vitest",
+            "@nuxt/test-utils",
+            "happy-dom",
+            "@vue/test-utils",
+            "@vitest/coverage-v8"
+          ],
+          "modules": [],
+          "files": [
+            "vitest.config.ts",
+            "test/app.spec.ts",
+            "app/stores/app.ts"
+          ],
+          "css": []
+        },
+        {
           "value": "ts-strict",
           "label": "TypeScript 严格模式",
           "desc": "strict + noUncheckedIndexedAccess + noImplicitOverride",

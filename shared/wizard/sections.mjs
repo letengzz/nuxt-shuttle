@@ -172,9 +172,18 @@ export function renderPackageScripts(selection) {
     // `lint:fix`，这里对齐；`--fix` 仍然只改可自动修的规则（缩进/引号/顺序）。
     lines.push(`"lint:style:fix": "stylelint \\"${glob}\\" --config stylelint.config.mjs --fix",`);
   }
-  if (values.has('test')) {
+  // 测试栈有两条来路：「Vitest 测试栈」与「Vitest 覆盖率」。后者自带前者
+  // （候选的 files/deps 逐项相同，plan 会去重），所以 `test` / `test:watch`
+  // 以「两者之一」为准 —— 只勾覆盖率却拿不到一条 test 命令，是半个产品。
+  const hasTestStack = values.has('test') || values.has('coverage');
+  if (hasTestStack) {
     lines.push('"test": "vitest run",');
     lines.push('"test:watch": "vitest",');
+  }
+  if (values.has('coverage')) {
+    // 不写 `coverage` 配置段也能跑：vitest 5 的默认 provider 就是 v8，
+    // 装了 @vitest/coverage-v8 之后 `--coverage` 直接生效（实测）。
+    lines.push('"test:coverage": "vitest run --coverage",');
   }
   if (values.has('ts-strict')) {
     lines.push('"typecheck": "nuxt typecheck",');
