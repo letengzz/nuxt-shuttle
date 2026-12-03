@@ -71,7 +71,7 @@ import {
 import { KEEP_FILES, WIZARD_FILES, isKeptPath } from '../shared/wizard/whitelist.mjs';
 import { runCli as engineCli, internals as engineInternals, parseArgs as engineParseArgs, safeJoin } from './init.mjs';
 import { enumerate, parseArgs as matrixParseArgs, scan as scanMatrix } from './matrix.mjs';
-import { lineReader } from './lib/proc.mjs';
+import { lineReader, runCommand } from './lib/proc.mjs';
 import { capturingEmitter, cleanSandbox, ensureDir, exists, makeRepo, readText, runDir, sandboxRoot, writeJson } from './lib/sandbox.mjs';
 import { checkRequires, exitCodeFor, formatState, internals as gatesInternals, parseCommand } from './run-gates.mjs';
 import { parseArgs as verifyParseArgs, runVerify } from './verify.mjs';
@@ -1355,6 +1355,43 @@ function simulateInstalled(dir) {
     assert(!/（warn/.test(quiet.text('note')), '没有 warn 时不许打印 warn 行');
     assert(!/（info/.test(quiet.text('note')), '没有 info 时不许打印 info 行');
   });
+
+  g.check('A29 超时收尾：连同后代一起终止，不是只杀直接子进程', async () => {
+    // 引擎跑的是 `pnpm install` / `nuxt typecheck` 这种「命令 → node → node」的多层结构。
+    // 旧实现超时只 `child.kill()`，下面那层 node 会活下来：继续占着 `.nuxt/` 与端口，
+    // 下一次运行就报「Another Nuxt dev server is already running」—— 与真正原因毫无关系。
+    // 这条断言让子进程再 spawn 一个孙进程，超时后确认孙进程也没了。
+    const script = `
+      const { spawn } = require('node:child_process');
+      const grand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      console.log('grandchild=' + grand.pid);
+      setInterval(() => {}, 1000);
+    `;
+    const result = await runCommand(process.execPath, ['-e', script], { timeoutMs: 1200 });
+    eq(result.timedOut, true, '应当以超时结束');
+
+    const line = result.tail.find((row) => row.includes('grandchild=')) ?? '';
+    const pid = Number(line.split('=')[1]);
+    assert(Number.isInteger(pid) && pid > 0, `子进程应当报出孙进程 pid（tail=${result.tail.join(' | ')}）`);
+
+    // SIGTERM 落地需要一点点时间；300ms 足够（本机实测 < 10ms）。
+    await new Promise((resolveDelay) => { setTimeout(resolveDelay, 300); });
+    let alive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      alive = false;
+    }
+    if (alive) {
+      // 断言失败时先替测试环境收尸，再报错 —— 否则这条红会连带污染后续用例。
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* 已经退出了 */
+      }
+    }
+    assert(!alive, `孙进程 ${pid} 仍在运行：超时只杀了直接子进程`);
+  });
 }
 
 /* ================================================================== *
@@ -2338,6 +2375,50 @@ function simulateInstalled(dir) {
       "'nuxt-security'",
       'modules 区间只该有这一个模块（不夹带别的配置）',
     );
+  });
+
+  g.check('B25 Prettier 的忽略清单：引擎目录、生成物、marker 文件都不能被格式化', async () => {
+    // 三处都是真产物里实测撞出来的，而且都不报「配置错」：
+    //   ① 产物保留 scripts/ 与 shared/，其中 scripts/templates/generated/.prettierrc.json 是
+    //      **未渲染**的模板（`"semi": {{prettierSemi}},`）。Prettier 扫到它是 JSON 解析错误，
+    //      整条 `pnpm format` 以退 2 结束 —— 连「哪些文件没格式化」都打印不出来；
+    //   ② `nuxt.config.ts` 的 marker 区间由引擎按固定形态渲染。printWidth=80 时 Prettier 会把
+    //      `css: [...]` 拆成多行，之后 `pnpm run check`（`init --check`）报 TEMPLATE:CSS 等
+    //      三处「区间内容与快照不一致」—— 纯格式化引起的假漂移，没有任何人改坏文件；
+    //   ③ `.nuxt` / `.output` / `template.config.json` 是机器产物，更不该被格式化。
+    const prettier = BY_KEY.get('lintTools').options.find((o) => o.value === 'prettier');
+    assert(prettier, 'lintTools 组应有 prettier 候选');
+    includes(prettier.files ?? [], '.prettierignore', 'prettier 候选要带上 .prettierignore');
+
+    const template = readFileSync(join(TEMPLATE_ROOT, 'scripts/templates/generated/.prettierignore'), 'utf8');
+    /** 返回问题清单：空数组才算这份忽略清单站得住。 */
+    const audit = (text) => {
+      const rows = text.split('\n').map((row) => row.trim());
+      const problems = [];
+      for (const entry of ['.nuxt', '.output', 'scripts/**', 'shared/**', 'nuxt.config.ts', 'template.config.json']) {
+        if (!rows.includes(entry)) problems.push(`缺忽略项 ${entry}`);
+      }
+      return problems;
+    };
+    eq(audit(template), [], '.prettierignore 应覆盖引擎目录 / 生成物 / marker 文件');
+
+    // 变异对照：摘掉 scripts/** → 审计必须报红（证明它真的在逐条比，而不是恒返回空）
+    assert(
+      audit(template.replace(/^scripts\/\*\*$/m, '')).length > 0,
+      '变异：摘掉 scripts/** 后审计必须报红',
+    );
+
+    // 真引擎：产物根目录要真的多出这份文件（它是原样复制的模板）。
+    const dir = freshRepo('b25');
+    const { code, out } = await initRepo(dir, { ui: 'none', lintTools: ['prettier'], engineering: [] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    eq(audit(readText(dir, '.prettierignore')), [], '产物里的 .prettierignore 要带着这些忽略项');
+
+    // 反向：没勾 Prettier 就不该凭空多这个文件（它只属于 prettier 候选）。
+    const plain = freshRepo('b25b');
+    const plainRun = await initRepo(plain, { ui: 'none', lintTools: [], engineering: [] });
+    eq(plainRun.code, 0, `初始化退出码（${plainRun.out.text('error')}）`);
+    assert(!existsSync(join(plain, '.prettierignore')), '没勾 Prettier 却生成了 .prettierignore');
   });
 }
 

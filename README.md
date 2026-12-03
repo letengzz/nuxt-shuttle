@@ -302,6 +302,13 @@ node scripts/run-gates.mjs
   与 `shared/` 被 `ignores` 排除 —— 它们不是你的代码，扫进去只会得到一屏解析错误。这条成立的前提是
   `@nuxt/eslint` 在 `nuxt.config.ts` 的 `modules` 里（勾 ESLint 时引擎会自动加），
   `eslint.config.mjs` 第一行读的 `.nuxt/eslint.config.mjs` 就由它在 `nuxt prepare` 时生成。
+- **`format` 只格式化应用代码，靠 `.prettierignore` 划边界**：产物里保留着引擎（`scripts/`、`shared/`），
+  其中 `scripts/templates/generated/.prettierrc.json` 是**未渲染**的模板（`"semi": {{prettierSemi}},`），
+  Prettier 扫到它是 JSON 解析错误，整条 `pnpm format` 直接退 2，连「哪些文件没格式化」都打印不出来。
+  `nuxt.config.ts` 也被排除：它的 marker 区间由引擎按固定形态渲染，`printWidth` 调小后 Prettier 会把
+  `css: [...]` 拆成多行，之后 `pnpm run check`（`init --check`）就报三处「区间内容与快照不一致」——
+  纯格式化引起的假漂移。样式目录（归 Stylelint）、基线首页（中文长句会被折行并在标点后补空格）
+  与产品 README 同理，都在清单里，想放开就删掉对应那行。B25 钉着这份清单，含变异对照。
 - **设备检测在 SSG 下只能按默认 UA 预渲染**：`@nuxtjs/device` 跑 `pnpm generate` 时只能拿
   `device.defaultUserAgent`（默认一台桌面 Chrome），所以移动端首屏会先渲染桌面布局、脚本就位后再闪成移动端。
   向导对「SSG + 设备检测」只给 warn（`device-x-ssg`）而不是阻断 —— 用 `<ClientOnly>` 包住依赖
