@@ -31,6 +31,15 @@ shared/**
 # marker 区间归引擎，格式化会造成假漂移
 nuxt.config.ts
 
+# 引擎按占位符渲染的两份 lint 配置。它们的布局取决于 printWidth：`extends` 数组折几行、
+# 规则里的对象数组是否展开，在 80 / 100 / 120 三种取值下是三种「规范形态」，
+# 不可能同时等于 Prettier 的规范形态 —— 也就是说「渲染出来刚好就是 Prettier 的输出」做不到，
+# 留一次 `pnpm format` 就会改动它们（改动本身无害，但会让「新产物第一次格式化就变脏」）。
+# 排版交给引擎，因此排除在格式化之外；真想让它参与格式化，删掉下面两行即可
+# （注意 .prettierignore 对显式传入的文件名同样生效，光写 `prettier --write eslint.config.mjs` 是没用的）。
+eslint.config.mjs
+stylelint.config.mjs
+
 # 样式归 Stylelint：缩进 / 引号 / 属性顺序都写在 stylelint.config.mjs 里，
 # 两个格式化器同时管一份 CSS 只会互相改回去。没勾 Stylelint 时这份 CSS 就谁都不管，
 # 想交给 Prettier 就删掉下面这行。
