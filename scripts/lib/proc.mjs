@@ -13,7 +13,7 @@
  * 或来自已经在 plan.mjs 里过过白名单的值，并且是**逐项作为 argv** 传进 cmd.exe 的，
  * 全程没有任何字符串拼接，因此没有一个参数能被解释成第二条命令。
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
 /** 出错时保留的尾部输出行数：够看清原因，又不会把日志刷爆 */
@@ -56,6 +56,97 @@ export function lineReader(onLine) {
       buffer = '';
     },
   };
+}
+
+/**
+ * 列出某个进程的全部后代（不含它自己）。
+ *
+ * 为什么要手工走一遍进程表：`child.kill()` 只给**直接子进程**发信号，而引擎跑的是
+ * `pnpm install` / `nuxt typecheck` 这种「命令 → node → node」的多层结构。
+ * 超时只杀掉 pnpm 的话，下面那层 node 还活着：它继续占着 `.nuxt/` 与端口，
+ * 下一次运行就报「Another Nuxt dev server is already running」这类与真正原因无关的错。
+ *
+ * 为什么不用 `detached: true` + `process.kill(-pid)` 的进程组写法：那会让子进程离开
+ * 当前终端的进程组，用户按 Ctrl-C 时信号只发给前台组 —— install 反而停不下来了。
+ * 保留「同一个组」的语义，只在超时这一条路径上手工清后代。
+ */
+function descendantPids(rootPid) {
+  if (!rootPid) return [];
+  let table;
+  try {
+    // `ps` 是系统自带命令（macOS / Linux 都有），不属于「引入外部依赖」
+    table = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', windowsHide: true });
+  } catch {
+    return [];
+  }
+  if (table.error || typeof table.stdout !== 'string') return [];
+
+  const children = new Map();
+  for (const line of table.stdout.split('\n')) {
+    const [pidText, ppidText] = line.trim().split(/\s+/);
+    const pid = Number(pidText);
+    const ppid = Number(ppidText);
+    if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+    if (!children.has(ppid)) children.set(ppid, []);
+    children.get(ppid).push(pid);
+  }
+
+  const out = [];
+  const queue = [rootPid];
+  while (queue.length) {
+    for (const kid of children.get(queue.shift()) ?? []) {
+      out.push(kid);
+      queue.push(kid);
+    }
+  }
+  return out;
+}
+
+/**
+ * 超时收尾：尽量把整棵进程树带走，而不是只 kill 直接子进程。
+ *
+ * @returns {boolean} 是否至少发出去一个信号（真的发不出去时调用方仍会照常记「已终止」，
+ *   但日志里「没有残留」这句话就不再成立了）
+ */
+export function killTree(child) {
+  if (!child || !child.pid) return false;
+  if (process.platform === 'win32') {
+    // Windows 没有进程组可杀；`taskkill /T` 是系统自带的能力，不是额外依赖。
+    try {
+      const result = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      if (!result.error) return true;
+    } catch {
+      /* 落到下面的单进程 kill */
+    }
+    try {
+      child.kill();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // 由深到浅：先断后代，父进程再退出时它们就不会被挂到 init 上。
+  const kids = descendantPids(child.pid).reverse();
+  let killed = false;
+  for (const pid of kids) {
+    try {
+      process.kill(pid, 'SIGTERM');
+      killed = true;
+    } catch {
+      /* 已经退出了 */
+    }
+  }
+  try {
+    child.kill('SIGTERM');
+    killed = true;
+  } catch {
+    /* 已经退出了 */
+  }
+  return killed;
 }
 
 /**
@@ -132,15 +223,15 @@ export function runCommand(bin, args, options = {}) {
     let timer = null;
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
-        // 只 kill 直接子进程。Windows 上 cmd.exe 的后代可能残留 ——
-        // 这是已知代价：与其为了回收干净而引入 taskkill 这类外部依赖，
-        // 不如把超时设得足够宽松（默认 0 = 不限），让它几乎不会被触发。
-        try {
-          child.kill();
-        } catch {
-          /* 已经退出了 */
+        // 整棵进程树，不只是直接子进程 —— 详见 killTree 的注释。
+        const cleaned = killTree(child);
+        if (out) {
+          out.emit({
+            type: 'log',
+            level: 'error',
+            line: `${display} 超时（${Math.round(timeoutMs / 1000)} 秒），已终止${cleaned ? '' : '（未能发出终止信号，可能仍有残留进程）'}`,
+          });
         }
-        if (out) out.emit({ type: 'log', level: 'error', line: `${display} 超时（${Math.round(timeoutMs / 1000)} 秒），已终止` });
         finish({ code: -1, timedOut: true, tail });
       }, timeoutMs);
       // 计时器不该拖住进程退出
