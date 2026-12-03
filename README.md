@@ -302,7 +302,11 @@ node scripts/run-gates.mjs
   Less 用 `@stylistic/less/indentation`、纯 CSS 用 `@stylistic/indentation`。
   选了 Tailwind 时，`tailwind.css` 里的 `@theme` 与裸包名 `@import 'tailwindcss'` 由
   该文件的 `overrides` 放行（只关 `at-rule-no-unknown` 与 `import-notation` 两条，其余规则与
-  `tokens.*` 照常）。B23 逐组合断言，含两处变异对照。
+  `tokens.*` 照常）。**这份放行清单按产物里真实的样式入口生成，不按选项开关**：Nuxt UI 自带一份
+  `tailwind.css`（同样有 `@theme` 与裸包名 `@import`），它的 `ui-nuxt.css` 更是纯 `@theme` ——
+  只按 `atomic` 判断的话，「Nuxt UI + 不选原子化」的产物会漏掉这两条，`lint:style` 三处报错退 1，
+  `lint:style:fix` 还会把 `@import 'tailwindcss'` 改写成 `url('tailwindcss')`（Tailwind 解析不到包名）。
+  现在两份入口都会被列进 `overrides.files`。B23 逐组合断言（含 Nuxt UI 那一半），并含变异对照。
 - **`lint` 只检查应用代码**：`scripts/`（保留的引擎，其中 `templates/` 下是带花括号占位符的模板文件）
   与 `shared/` 被 `ignores` 排除 —— 它们不是你的代码，扫进去只会得到一屏解析错误。这条成立的前提是
   `@nuxt/eslint` 在 `nuxt.config.ts` 的 `modules` 里（勾 ESLint 时引擎会自动加），
@@ -330,6 +334,15 @@ node scripts/run-gates.mjs
   另外两个默认值值得知道：请求体上限 2 MB、限流 150 次 / 5 分钟（都可用 `security.requestSizeLimiter` /
   `security.rateLimiter` 调），以及**生产构建会丢弃 `console` 与 `debugger`**（`security.removeLoggers`，
   构建日志里那句 `drop: ['console','debugger']` 就是它）。
+- **Nuxt UI 的自托管字体默认是关的**：`@nuxt/ui` 会顺带注册 `@nuxt/fonts`，它在启动时就去抓
+  `fonts.google.com` 的字体元数据。抓不到时（内网、断网、国内网络的常态）**不是降级而是整站 500**：
+  dev 的 SSR worker 在未处理的 fetch 失败里退出，之后每个请求都是 `500 IPC connection closed`，
+  重启也一样 —— 实测两次正反对照（开着必 500、关掉立刻 200 且日志里一条 `fonts.google.com` 都没有）。
+  所以引擎在 `MODULE_OPTIONS` 里写了 `ui: { fonts: false }`，别删。想要自托管字体就删掉那一行，
+  前提是开发机与构建机都能访问 `fonts.google.com`；只是想让字体好看而不需要自托管的话，
+  直接改 `app/assets/styles/tailwind.css` 里 `@theme` 的 `--font-sans` 就够了。B28 钉着这条。
+  顺带一个副作用值得知道：那台机器上同一份产物的 `pnpm generate` 在开着字体集成时要 **2m46s**
+  （预渲染几乎全耗在字体元数据的 10 秒超时上），关掉后 **13.3s** —— 离线环境里它是构建慢的主因。
 - **TDesign 的 `pnpm dev` 依赖 `build.transpile`**：`tdesign-vue-next` 的 ESM 入口
   `es/index.mjs` 顶部自己 `import './style/index.css'`；dev 下这个包被外部化、由 Node 直接加载，
   遇到 `.css` 就报 `ERR_UNKNOWN_FILE_EXTENSION`（首页 500 白屏），而生产构建由 Vite 处理、
@@ -358,9 +371,12 @@ node scripts/run-gates.mjs
   「同一个组里任选其一（OR）」，写不出「同时勾了 i18n 与 seo」，硬写会在只选 i18n 时误报；
   要让它成为规则得先给 `when` 加「同组全含」语义（见 `.workbuddy/prompts/feature-backlog.md`）。
 - **依赖不写版本，等于把产物交给上游的 major**：2026-12 实测两处 —— `typescript` 装到 7.x 后
-  `vue-tsc` 3.3 通过 `typescript/lib/*` 深层路径加载失败（选了严格模式时 `pnpm typecheck` 必红）；
-  `eslint` 装到 10.x 后 typescript-eslint 8 的解析器不生效（`.ts` 一屏 `Parsing error`）。
-  临时修法是在产物里手工 `pnpm add -D typescript@^5.9.0` / `eslint@^9`；让候选能声明版本说明符属引擎改动。
+  `vue-tsc` 3.3 通过 `typescript/lib/*` 深层路径加载失败（`ERR_PACKAGE_PATH_NOT_EXPORTED`，
+  选了严格模式时 `pnpm typecheck` 必红，`verify` 第 12 项也跟着红）；`eslint` 装到 10.x 后
+  typescript-eslint 8 直接**拒绝启动**（`typescript-eslint does not support TS 7.0`，退 2），
+  不是「解析器不生效、逐文件报 Parsing error」——老版本是后者，新版本改成启动即抛，
+  所以 `pnpm lint` 连一条规则都没跑就结束。临时修法是在产物里手工
+  `pnpm add -D typescript@^5.9.0 eslint@^9`；让候选能声明版本说明符属引擎改动（待确认）。
 - **`allowBuilds` 要覆盖整个依赖闭包**：pnpm 11+ 的 `strictDepBuilds` 会把「闭包里有一个未经审查的
   安装脚本」直接变成安装中断。向导已为三个已知的候选声明了许可（`@nuxt/image` → `sharp`、
   `ant-design-vue` → `@simonwep/pickr` → `core-js`、`@nuxt/ui` → `reka-ui` → `vue-demi`）。
