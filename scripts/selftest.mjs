@@ -1548,7 +1548,7 @@ function simulateInstalled(dir) {
     eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromOtherGroups], '模块数组');
     // 依赖去重排序：pinia 与 @pinia/nuxt 都由 pinia 选项提供，不能重复
     eq(a.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 只出现一次');
-    assert(order.length === 8, 'modules 组应有 8 个候选');
+    assert(order.length === 9, 'modules 组应有 9 个候选');
   });
 
   g.check('B7 工程开关与代码检查工具决定生成的脚本', async () => {
@@ -2272,6 +2272,73 @@ function simulateInstalled(dir) {
     includes(readText(dir, 'package.json'), '--config stylelint.config.mjs', '产物 lint:style 要带 --config');
     includes(readText(dir, 'stylelint.config.mjs'), "'@stylistic/less/indentation': 2", '产物配置要用 less 命名空间的缩进规则');
   });
+
+  g.check('B24 安全响应头候选：零配置注册，SSG 下只提示不阻断', async () => {
+    // 多选组的新候选矩阵扫不到（MATRIX_GROUPS 只枚举 4 个单选组），只能按选择构造（同 B20）。
+    const security = BY_KEY.get('modules').options.find((o) => o.value === 'security');
+    assert(security, 'modules 组应有 security 候选');
+    // 包名即模块名：nuxt-security 的模块入口就是包本身。
+    eq(security.deps, ['nuxt-security'], 'security 的 deps');
+    eq(security.modules, ['nuxt-security'], 'security 的 modules');
+    eq(security.files, [], 'security 不需要生成文件');
+    eq(security.css, [], 'security 不引入样式（没有 css 槽可落）');
+    // 刻意不带 config 段：候选的 config 全部拼进同一个 TEMPLATE:MODULE_OPTIONS 区间，
+    // 顶层键一旦重复（比如谁再写一个 build: / vite:），只有「同时勾选两个」那一刻才炸，
+    // 而矩阵枚举不到多选组。零配置恰好也是这个模块最省事的地方（B13 钉着这条）。
+    eq(security.config, undefined, 'security 不该带 config 段');
+
+    const plan = ctxOf({ modules: ['security'], lintTools: [] }).plan;
+    eq(plan.modules, ['nuxt-security'], '选中后模块进入 modules 数组');
+    assert(plan.deps.includes('nuxt-security'), '选中后包进入依赖清单');
+
+    const hitIds = (options, raw) =>
+      validateSelection(options, normalizeSelection(options, raw), { allowExperimental: false })
+        .map((item) => item.rule);
+    eq(
+      hitIds(OPTIONS, { modules: ['security'], render: 'ssr' }).filter((id) => id.startsWith('security')),
+      [],
+      'SSR 下不该有 security 相关提示（它正是为服务端设计的）',
+    );
+    assert(
+      hitIds(OPTIONS, { modules: ['security'], render: 'ssg' }).includes('security-x-ssg'),
+      'SSG 下必须提示响应头不会生效',
+    );
+
+    // 级别必须是 warn 而不是 block：SSR / SPA 下它完全可用，SSG 产物里也还有一条 meta CSP
+    // 兜着（脚本哈希版）。写成 block 会把整个安全模块从 SSG 的可选集里摘掉，
+    // 等于劝人在最需要安全头的场景里别要安全头。
+    const rule = OPTIONS.rules.find((r) => r.id === 'security-x-ssg');
+    eq(rule.level, 'warn', 'security-x-ssg 的级别');
+    includes(rule.message, '出路：', '提示里要给出可操作的出路');
+    includes(rule.message, 'add_header', '出路要落到「在托管方 / nginx 配响应头」这种能照做的动作上');
+    includes(rule.message, 'HSTS', '提示要点名具体哪些头会消失，不能只说「有些头」');
+
+    // 变异对照：把 when.render 改成 spa，SSG 就不再命中 —— 证明这条断言真的在看选择。
+    const mutated = {
+      ...OPTIONS,
+      rules: OPTIONS.rules.map((r) => (r.id === 'security-x-ssg' ? { ...r, when: { ...r.when, render: 'spa' } } : r)),
+    };
+    eq(
+      hitIds(mutated, { modules: ['security'], render: 'ssg' }).filter((id) => id === 'security-x-ssg'),
+      [],
+      '变异：规则不再匹配 ssg 时应失配',
+    );
+
+    // 走一遍真引擎：只写 deps 不写 modules 是 B22 踩过的同一类坑（装了但没注册），
+    // 而「模块没注册」在产物里的症状是「安全头一条都没有」，不报错，最难查。
+    const dir = freshRepo('b24');
+    const { code, out } = await initRepo(dir, { ui: 'none', modules: ['security'], lintTools: [], engineering: [] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    includes(readText(dir, 'nuxt.config.ts'), "'nuxt-security'", '产物 nuxt.config.ts 的 modules 里要有 nuxt-security');
+    // 零配置的另一个含义：MODULE_OPTIONS 区间必须是空的（没有 security: {...} 要写）。
+    // `--skip-install` 不会往 package.json 写 deps（既有语义），所以这里不比对依赖清单，
+    // 只认 nuxt.config.ts 里那段真实落盘的内容。
+    eq(
+      readText(dir, 'nuxt.config.ts').match(/modules: \[([^\]]*)\]/)?.[1].trim(),
+      "'nuxt-security'",
+      'modules 区间只该有这一个模块（不夹带别的配置）',
+    );
+  });
 }
 
 /* ================================================================== *
@@ -2377,6 +2444,26 @@ function simulateInstalled(dir) {
     assert(exists(plain, 'app/plugins/arco.ts'), '对照仓库应先生成插件文件');
     eq(await engineCli(['--root', plain, '--rollback'], { out: capturingEmitter() }), 0, '对照回滚退出码');
     assert(!exists(plain, 'app/plugins/arco.ts'), '没有 git 时按原语义删除');
+  });
+
+  g.check('C8 产物里不留 .github 空壳，但用户在里面的文件不动', async () => {
+    // 模板 CI（.github/workflows/checks.yml）是引导期文件，删完只剩 `.github` 这个空目录。
+    // pruneEmptyDirs 的候选只来自「被删文件的 dirname」＋ PRUNE_DIRS，dirname 那一路
+    // 只能删到 `workflows` 一层，于是产物里长期挂着一个空的 `.github`（实测 2026-12-03）。
+    const dir = freshRepo('c8');
+    const res = await initRepo(dir, { ui: 'none', lintTools: [], engineering: [] });
+    eq(res.code, 0, `初始化退出码（${res.out.text('error')}）`);
+    assert(!exists(dir, '.github/workflows/checks.yml'), '模板 CI 应当被删掉');
+    assert(!exists(dir, '.github'), '删空的 .github 应当被一并收掉');
+
+    // 反向对照：`.github` 是用户自建 CI 的常见位置，绝不能因为「它在清理清单里」
+    // 就把里面还有东西的目录删掉。prune 只删「读起来是空的」目录，这条钉住这个性质。
+    const kept = freshRepo('c8b');
+    writeText(kept, '.github/ISSUE_TEMPLATE.md', '---\nname: bug\n---\n');
+    const keptRes = await initRepo(kept, { ui: 'none', lintTools: [], engineering: [] });
+    eq(keptRes.code, 0, '对照仓库初始化退出码');
+    assert(exists(kept, '.github/ISSUE_TEMPLATE.md'), '用户自己放进 .github 的文件必须原样保留');
+    assert(exists(kept, '.github'), '非空的 .github 目录不该被收掉');
   });
 }
 
@@ -3024,7 +3111,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 17, '规则总数');
+    eq(OPTIONS.rules.length, 18, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));

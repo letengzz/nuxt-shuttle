@@ -301,14 +301,20 @@ node scripts/run-gates.mjs
 - **`lint` 只检查应用代码**：`scripts/`（保留的引擎，其中 `templates/` 下是带花括号占位符的模板文件）
   与 `shared/` 被 `ignores` 排除 —— 它们不是你的代码，扫进去只会得到一屏解析错误。这条成立的前提是
   `@nuxt/eslint` 在 `nuxt.config.ts` 的 `modules` 里（勾 ESLint 时引擎会自动加），
-  `eslint.config.mjs` 第一行读的 `.nuxt/eslint.config.mjs` 就由它在 `nuxt prepare` 时生成。：`@nuxtjs/device` 跑 `pnpm generate` 时只能拿 `device.defaultUserAgent`
-  （默认一台桌面 Chrome），所以移动端首屏会先渲染桌面布局、脚本就位后再闪成移动端。
+  `eslint.config.mjs` 第一行读的 `.nuxt/eslint.config.mjs` 就由它在 `nuxt prepare` 时生成。
+- **设备检测在 SSG 下只能按默认 UA 预渲染**：`@nuxtjs/device` 跑 `pnpm generate` 时只能拿
+  `device.defaultUserAgent`（默认一台桌面 Chrome），所以移动端首屏会先渲染桌面布局、脚本就位后再闪成移动端。
   向导对「SSG + 设备检测」只给 warn（`device-x-ssg`）而不是阻断 —— 用 `<ClientOnly>` 包住依赖
   设备的分支就能消除闪烁；要按 UA 输出不同 HTML 则必须用 SSR / 混合模式。
-- **`lint` 只检查应用代码**：`scripts/`（保留的引擎，其中 `templates/` 下是带花括号占位符的模板文件）
-  与 `shared/` 被 `ignores` 排除 —— 它们不是你的代码，扫进去只会得到一屏解析错误。这条成立的前提是
-  `@nuxt/eslint` 在 `nuxt.config.ts` 的 `modules` 里（勾 ESLint 时引擎会自动加），
-  `eslint.config.mjs` 第一行读的 `.nuxt/eslint.config.mjs` 就由它在 `nuxt prepare` 时生成。
+- **安全响应头只在有服务端时才是真的**：选了「安全响应头（nuxt-security）」后，SSR 与 SPA
+  每条响应都带 CSP（脚本用每请求生成的 nonce）、HSTS、`X-Frame-Options`、COOP/CORP 等一整套头。
+  `pnpm generate` 之后这些头一条都不会出现 —— 静态产物里只剩一条 `<meta http-equiv="Content-Security-Policy">`，
+  且它用的是脚本 sha256 哈希而不是 nonce（构建期定死的 nonce 等于没有），`frame-ancestors` /
+  `report-uri` / `sandbox` 这类只能走响应头的指令也表达不了。这一条由 warn 规则 `security-x-ssg` 提示，
+  出路是在托管方（Netlify / Vercel 的 headers、nginx 的 `add_header`、CDN 规则）把默认值抄过去。
+  另外两个默认值值得知道：请求体上限 2 MB、限流 150 次 / 5 分钟（都可用 `security.requestSizeLimiter` /
+  `security.rateLimiter` 调），以及**生产构建会丢弃 `console` 与 `debugger`**（`security.removeLoggers`，
+  构建日志里那句 `drop: ['console','debugger']` 就是它）。
 - **依赖不写版本，等于把产物交给上游的 major**：2026-12 实测两处 —— `typescript` 装到 7.x 后
   `vue-tsc` 3.3 通过 `typescript/lib/*` 深层路径加载失败（选了严格模式时 `pnpm typecheck` 必红）；
   `eslint` 装到 10.x 后 typescript-eslint 8 的解析器不生效（`.ts` 一屏 `Parsing error`）。
