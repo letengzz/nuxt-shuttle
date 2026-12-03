@@ -583,6 +583,21 @@
           ],
           "files": [],
           "css": []
+        },
+        {
+          "value": "security",
+          "label": "安全响应头（nuxt-security）",
+          "desc": "CSP / HSTS / COOP / CORP 等一整套安全头，零配置即生效",
+          "note": "nuxt-security v2：SSR 与 SPA 每请求生成 CSP nonce 并注入到脚本标签；请求体上限 2 MB、限流 150 次 / 5 分钟、生产构建丢弃 console 与 debugger 都是它的默认值（README 已知边界有说明）",
+          "deps": [
+            "nuxt-security"
+          ],
+          "devDeps": [],
+          "modules": [
+            "nuxt-security"
+          ],
+          "files": [],
+          "css": []
         }
       ]
     },
@@ -1071,6 +1086,17 @@
         ]
       },
       "message": "SSG 在构建期把页面预渲染成静态 HTML，那一刻没有任何请求，@nuxtjs/device 只能退回 device.defaultUserAgent（默认是一台 macOS 上的 Chrome，也就是按桌面端渲染）—— 于是 .output/public 里每一页的手机结构都是错的：手机打开先看到桌面布局，等客户端脚本跑完再闪成移动端，还伴随一次 hydration 不匹配。出路：把依赖设备的分支包进 <ClientOnly>（预渲染只输出占位，挂载后再判定），或者把 nuxt.config 里 device.defaultUserAgent 改成你的主要终端并接受首屏按它渲染；要按 UA 输出不同 HTML 就只能用 SSR / 混合模式。不改的后果是移动端首屏闪一下、CLS 变差，且静态托管下没有任何办法在服务端纠正。"
+    },
+    {
+      "id": "security-x-ssg",
+      "level": "warn",
+      "when": {
+        "render": "ssg",
+        "modules": [
+          "security"
+        ]
+      },
+      "message": "nuxt-security 的核心是「在服务端给每个响应加头」，而 SSG 的产物只有 .output/public 里的静态文件，没有任何进程能发响应头 —— 实测 .output/public/index.html 里只有一条 <meta http-equiv=\"Content-Security-Policy\">，HSTS / X-Frame-Options / X-Content-Type-Options / COOP / CORP 全部消失。而且这条 meta CSP 用的是脚本 sha256 哈希而不是 nonce（构建期定死的 nonce 写进 HTML 等于没有），meta 也表达不了 frame-ancestors / report-uri / sandbox 这类只能走响应头的指令。出路：把安全头写进托管平台（Netlify / Vercel 的 headers 配置、nginx 的 add_header、CDN 的响应头规则），把 nuxt-security 的默认值抄过去；或者改用 SSR / 混合渲染，让 Nitro 来发这些头。不改的后果是「勾了安全模块、线上裸奔」—— 最需要安全头的静态站反而是最没有的那类。"
     }
   ]
 }
