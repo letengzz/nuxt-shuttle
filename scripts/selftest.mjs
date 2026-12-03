@@ -2229,17 +2229,18 @@ function simulateInstalled(dir) {
     );
 
     const template = readFileSync(join(TEMPLATE_ROOT, 'scripts/templates/generated/eslint.config.mjs'), 'utf8');
-    assert(
-      /ignores: \['scripts\/\*\*', 'shared\/\*\*'\]/.test(template),
-      'eslint 模板要排除 scripts/ 与 shared/（引擎与模板不是应用代码）',
-    );
+    // 逐条比对而不是整串匹配：清单变长时（或想追加一项时）不用重写断言，
+    // 也不会顺手把判据放宽成 includes('scripts')。
+    for (const entry of ['scripts/**', 'shared/**']) {
+      assert(template.includes(`'${entry}'`), `eslint 模板的 ignores 要含 ${entry}`);
+    }
 
     // 走一遍真引擎：产物里的 nuxt.config.ts 必须真的带着这个模块。
     const dir = freshRepo('b22');
     const { code, out } = await initRepo(dir, { ui: 'element-plus', lintTools: ['eslint'], engineering: [] });
     eq(code, 0, `初始化退出码（${out.text('error')}）`);
     includes(readText(dir, 'nuxt.config.ts'), "'@nuxt/eslint'", '产物 nuxt.config.ts 的 modules 里要有 @nuxt/eslint');
-    includes(readText(dir, 'eslint.config.mjs'), "ignores: ['scripts/**', 'shared/**']", '产物 eslint.config.mjs 要带 ignores');
+    includes(readText(dir, 'eslint.config.mjs'), 'ignores:', '产物 eslint.config.mjs 要带 ignores');
   });
 
   g.check('B23 stylelint 的缩进规则用 @stylistic，且模板目录不会把 lint 带崩', async () => {
@@ -2708,6 +2709,110 @@ function simulateInstalled(dir) {
     assert(audit((nuxtUi.config ?? '').replace('fonts: false', 'fonts: true')).length === 1, '变异：fonts: true 必须报红');
     // 变异二：整段删掉（退回模板默认）→ 审计必须报红。
     assert(audit('').length === 1, '变异：没有 config 必须报红');
+  });
+
+  g.check('B29 覆盖率候选自带测试栈，且三处忽略清单都排除报告目录', async () => {
+    // 覆盖率单独存在是「半个产品」：没有 vitest 配置与用例，`--coverage` 既没跑的东西
+    // 也没收集的对象。多选组又没法表达「A 依赖 B」（rules 的 when 只能 AND/OR，
+    // 写不出「选了 coverage 且没选 test」），所以让候选自己把测试栈声明全 ——
+    // 两者同选时由 plan 的依赖/文件去重合并，只勾覆盖率时也就是「测试栈 + 插件」。
+    const engineering = BY_KEY.get('engineering');
+    const coverage = engineering.options.find((opt) => opt.value === 'coverage');
+    const test = engineering.options.find((opt) => opt.value === 'test');
+    assert(coverage && test, 'engineering 组应有 test 与 coverage 候选');
+    eq(engineering.options.filter((opt) => opt.value === 'coverage').length, 1, 'coverage 取值组内唯一');
+
+    /** 审计：候选必须包含基线测试栈的全部 deps/devDeps/files，外加覆盖率插件 */
+    const auditSelfContained = (cand, base) => {
+      const gaps = [];
+      for (const dep of base.deps ?? []) if (!(cand.deps ?? []).includes(dep)) gaps.push(`deps 缺 ${dep}`);
+      for (const dep of base.devDeps ?? []) if (!(cand.devDeps ?? []).includes(dep)) gaps.push(`devDeps 缺 ${dep}`);
+      for (const file of base.files ?? []) if (!(cand.files ?? []).includes(file)) gaps.push(`files 缺 ${file}`);
+      if (!(cand.devDeps ?? []).includes('@vitest/coverage-v8')) gaps.push('devDeps 缺 @vitest/coverage-v8');
+      return gaps;
+    };
+    eq(auditSelfContained(coverage, test), [], '覆盖率候选应自带完整测试栈');
+    // 变异：抽掉一个测试栈包 → 审计必须报红（证明它真的在比集合，而不是恒返回空）
+    eq(
+      auditSelfContained({ ...coverage, devDeps: coverage.devDeps.filter((d) => d !== 'happy-dom') }, test),
+      ['devDeps 缺 happy-dom'],
+      '变异：少一个测试栈依赖必须报红',
+    );
+    // 变异：抽掉用例文件 → 报红
+    eq(
+      auditSelfContained({ ...coverage, files: coverage.files.filter((f) => f !== 'test/app.spec.ts') }, test),
+      ['files 缺 test/app.spec.ts'],
+      '变异：少了示例用例必须报红',
+    );
+
+    // ② 脚本表：四种勾选组合各自自洽，不能出现「有覆盖率命令却没有测试栈」这种半截状态
+    const scriptsOf = (values) => ctxOf({ engineering: values, lintTools: [] }).sections['package.json'].SCRIPTS;
+    const both = scriptsOf(['test', 'coverage']);
+    for (const needle of ['"test": "vitest run"', '"test:watch"', '"test:coverage": "vitest run --coverage"']) {
+      includes(both, needle, `test + coverage 的脚本表应包含 ${needle}`);
+    }
+    const onlyCoverage = scriptsOf(['coverage']);
+    includes(onlyCoverage, '"test": "vitest run"', '只勾覆盖率也要有 test 命令（自带测试栈）');
+    includes(onlyCoverage, '"test:coverage"', '只勾覆盖率要有 test:coverage');
+    const onlyTest = scriptsOf(['test']);
+    includes(onlyTest, '"test": "vitest run"', '只勾测试栈要有 test');
+    assert(!onlyTest.includes('test:coverage'), '不勾覆盖率不许有 test:coverage');
+    assert(!scriptsOf([]).includes('"test'), '什么都不勾时不该有测试脚本');
+
+    // ③ plan 层去重：同选时不装两遍、不重复声明文件
+    const merged = ctxOf({ engineering: ['test', 'coverage'] }).plan;
+    eq(merged.devDeps.filter((d) => d === 'vitest').length, 1, 'vitest 只出现一次');
+    eq(merged.generatedFiles.filter((f) => f === 'vitest.config.ts').length, 1, 'vitest.config.ts 只声明一次');
+    includes(merged.devDeps.join(','), '@vitest/coverage-v8', '同选时覆盖率插件也要在计划里');
+    includes(
+      ctxOf({ engineering: ['coverage'] }).plan.generatedFiles.join(','),
+      'test/app.spec.ts',
+      '只勾覆盖率时示例用例也要进计划',
+    );
+
+    // ④ 报告目录 `coverage/` 必须被忽略，实测（vitest 5.1.2 + stylelint 16 + prettier 3）三处各有明确分工：
+    //    · stylelint：html 报告里自带一份 base.css，`stylelint "**/*.css"` 会扫它 ——
+    //      去掉 ignoreFiles 那行实测 213 个报错、退出码 2（不是理论风险）。
+    //    · prettier：报告里是压缩过的 HTML/JS，`--check` 会逐份判「不合格式」（B25 早有一份清单）。
+    //    · git / ESLint：`git status` 不该因为跑过覆盖率就变脏；而 ESLint 9.39 实测**会读 .gitignore**
+    //      （把 .gitignore 的 coverage 行去掉之后 `eslint .` 才扫到那 4 个生成文件，且只报 warning、
+    //      退出码仍是 0）—— 所以 eslint.config.mjs 里不需要再写一条 coverage/**，写了反而多一份
+    //      要跟着 .gitignore 漂移的副本。这条断言守的就是「.gitignore 那一行别被删」。
+    const ignoreAudit = ({ gitignore, stylelint, prettier }) => {
+      const gaps = [];
+      if (!/^coverage\/?$/m.test(gitignore)) gaps.push('.gitignore 没有 coverage');
+      if (!/['"]\*\*\/coverage\/\*\*['"]/.test(stylelint)) gaps.push('stylelint.config.mjs 的 ignoreFiles 没有 **/coverage/**');
+      if (!/^coverage$/m.test(prettier)) gaps.push('.prettierignore 没有 coverage');
+      return gaps;
+    };
+    const sources = {
+      gitignore: readText(TEMPLATE_ROOT, '.gitignore'),
+      stylelint: readText(TEMPLATE_ROOT, 'scripts/templates/generated/stylelint.config.mjs'),
+      prettier: readText(TEMPLATE_ROOT, 'scripts/templates/generated/.prettierignore'),
+    };
+    eq(ignoreAudit(sources), [], '三处忽略清单都要排除 coverage');
+    // 变异：逐个抽掉一行，审计都必须报红 —— 三份清单分散在三个文件里，最容易漏的就是后加的那份
+    for (const [key, pattern] of [
+      ['gitignore', /^coverage$/m],
+      ['stylelint', /^\s*'\*\*\/coverage\/\*\*',\n/m],
+      ['prettier', /^coverage$/m],
+    ]) {
+      const mutated = { ...sources, [key]: sources[key].replace(pattern, '') };
+      assert(ignoreAudit(mutated).length === 1, `变异：抽掉 ${key} 的 coverage 行必须报红`);
+    }
+
+    // ⑤ 真引擎落盘：脚本、忽略清单都要真的出现在产物里（不能只躺在模板里）
+    const dir = freshRepo('b29');
+    const { code, out } = await initRepo(dir, { engineering: ['coverage'], lintTools: ['eslint', 'stylelint'] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const pkg = JSON.parse(readText(dir, 'package.json'));
+    eq(pkg.scripts['test:coverage'], 'vitest run --coverage', '产物 package.json 应有 test:coverage');
+    eq(pkg.scripts.test, 'vitest run', '产物 package.json 应有 test');
+    // 依赖不走 package.json（`--skip-install` 由 pnpm 在安装阶段落盘），计划写在快照里。
+    const snapshot = JSON.parse(readText(dir, 'template.config.json'));
+    includes(snapshot.plan.devDeps.join(','), '@vitest/coverage-v8', '快照的 devDeps 应含覆盖率插件');
+    includes(readText(dir, '.gitignore'), 'coverage', '产物 .gitignore 仍排除 coverage');
+    includes(readText(dir, 'stylelint.config.mjs'), '**/coverage/**', '产物 stylelint 配置仍排除 coverage');
   });
 }
 

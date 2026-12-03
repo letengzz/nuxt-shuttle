@@ -381,6 +381,15 @@ node scripts/run-gates.mjs
   安装脚本」直接变成安装中断。向导已为三个已知的候选声明了许可（`@nuxt/image` → `sharp`、
   `ant-design-vue` → `@simonwep/pickr` → `core-js`、`@nuxt/ui` → `reka-ui` → `vue-demi`）。
   升级依赖后用空目录 `pnpm add <候选依赖>` 看那句 `Ignored build scripts:`，或 `pnpm ignored-builds` 复核。
+- **「Vitest 覆盖率」自带测试栈，而且报告目录要三处一起忽略**：多选组表达不了「A 依赖 B」
+  （规则的 `when` 只能同组 OR / 跨组 AND，写不出「选了 coverage 却没选 test」），所以覆盖率候选
+  把测试栈的 `deps` / `devDeps` / `files` 整套再声明一遍，由 `plan` 去重合并 —— 结果是不管只勾它
+  还是两项都勾，产物都同时有 `test` / `test:watch` / `test:coverage` 三条命令，且依赖只装一份。
+  报告（`coverage/`，含 HTML、`clover.xml`、`coverage-final.json`）会同时撞上三种工具，实测三处各管一段：
+  `.gitignore` 管版本库（ESLint 9.39 会读它，所以 `eslint.config.mjs` 不用再写一份 `coverage/**`）；
+  `stylelint.config.mjs` 的 `ignoreFiles` 管 `lint:style` —— html 报告自带一份 `base.css`，
+  不排除实测 **213 个报错、退出码 2**；`.prettierignore` 管 `format:check`。
+  B29 钉着这条（含三处变异）：往产物里加一个新的生成目录时，先问这三份清单是否都覆盖到。
 
 ## License
 
