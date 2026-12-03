@@ -1652,10 +1652,9 @@ function simulateInstalled(dir) {
     );
     // Prettier 关闭时由 ESLint 的格式规则接管：规则卡的取值必须进 buildTemplateVars，
     // 且真实模板渲染后不含 prettier —— import 行与 withNuxt 实参都由占位符收敛。
-    const noPrettierVars = buildTemplateVars(
-      normalizeSelection(OPTIONS, { lintTools: ['eslint'], eslintIndent: '4', eslintQuotes: 'double', eslintSemi: 'false' }),
-      { lockfile: 'pnpm' },
-    );
+    // 这里走 ctxOf 取真实计划（而不是只塞一个 `{ lockfile }` 的假计划）：
+    // buildTemplateVars 现在还要按产物的样式入口决定 stylelint 覆盖块，假计划会缺 cssEntries。
+    const noPrettierVars = ctxOf({ lintTools: ['eslint'], eslintIndent: '4', eslintQuotes: 'double', eslintSemi: 'false' }).templateVars;
     includes(noPrettierVars.eslintStyleRules, "'indent': ['error', 4", 'ESLint 缩进规则取自规则卡');
     includes(noPrettierVars.eslintStyleRules, "'quotes': ['error', 'double'", 'ESLint 引号规则');
     includes(noPrettierVars.eslintStyleRules, "'semi': ['error', 'never'", 'ESLint 分号规则');
@@ -1671,18 +1670,18 @@ function simulateInstalled(dir) {
     assert(!/^  prettier,$/m.test(renderedEslint.text), '未开启 Prettier 时 withNuxt 不应接收 prettier 实参');
     assert(!renderedEslint.text.includes('{{'), 'eslint.config.mjs 渲染后不应残留占位符');
     // 反向：开启 Prettier 时格式规则块为空、import 与实参出现
-    const withPrettierVars = buildTemplateVars(
-      normalizeSelection(OPTIONS, { lintTools: ['eslint', 'prettier'] }),
-      { lockfile: 'pnpm' },
-    );
+    const withPrettierVars = ctxOf({ lintTools: ['eslint', 'prettier'] }).templateVars;
     eq(withPrettierVars.eslintStyleRules, '', '开启 Prettier 时 ESLint 不再管格式');
     includes(withPrettierVars.eslintPrettierImport, "import prettier from 'eslint-config-prettier'", '开启 Prettier 时的 import');
     includes(withPrettierVars.eslintPrettierArg, 'prettier,', '开启 Prettier 时的 withNuxt 实参');
     // Prettier 规则卡 → .prettierrc.json 的 JSON 字面量
-    const prettierVars = buildTemplateVars(
-      normalizeSelection(OPTIONS, { lintTools: ['prettier'], prettierIndent: 'tab', prettierQuotes: 'double', prettierSemi: 'false', prettierPrintWidth: '120' }),
-      { lockfile: 'pnpm' },
-    );
+    const prettierVars = ctxOf({
+      lintTools: ['prettier'],
+      prettierIndent: 'tab',
+      prettierQuotes: 'double',
+      prettierSemi: 'false',
+      prettierPrintWidth: '120',
+    }).templateVars;
     eq(prettierVars.prettierUseTabs, 'true', 'Tab 缩进 → useTabs');
     eq(prettierVars.prettierTabWidth, '2', 'Tab 缩进时 tabWidth 只作展示宽度');
     eq(prettierVars.prettierSingleQuote, 'false', '双引号');
@@ -2259,8 +2258,18 @@ function simulateInstalled(dir) {
       'utf8',
     );
 
-    /** 返回问题清单：空数组才算这条配置能跑。 */
-    const audit = (text, devDeps, { preprocessor = 'none', atomic = 'none' } = {}) => {
+    /**
+     * 返回问题清单：空数组才算这条配置能跑。
+     *
+     * 判据刻意**不看选项开关**，而是看「产物里真实的样式入口」+「那个文件的模板内容」：
+     * 开关与产物之间隔着 plan，按开关分叉就是 2026-12-03 实测的那个 bug ——
+     * `ui=nuxt-ui` 自带一份 `tailwind.css`（有 `@theme` 与裸包名 `@import`），
+     * `ui-nuxt.css` 更是纯 `@theme`，而放行块当时只按 `atomic=tailwind` 生成，
+     * 于是「Nuxt UI + 不选原子化」的产物 `lint:style` 三处报错退 1。
+     * 现在改成扫模板：凡是入口模板里写了 `@theme`，就必须出现在 overrides.files 里。
+     * 以后再加自带 `@theme` 的入口（新组件库、新样式方案），这条会自动要账。
+     */
+    const audit = (text, devDeps, { preprocessor = 'none', plan } = {}) => {
       const problems = [];
       if (!/plugins: \['@stylistic\/stylelint-plugin'\]/.test(text)) problems.push('缺 plugins 声明');
       if (!devDeps.includes('@stylistic/stylelint-plugin')) problems.push('devDeps 缺 @stylistic/stylelint-plugin');
@@ -2272,34 +2281,50 @@ function simulateInstalled(dir) {
 
       if (!text.includes("'scripts/**'")) problems.push('ignoreFiles 没排除 scripts/（模板目录会被一起扫）');
 
-      // Tailwind 的 `@theme` / 裸包名 `@import` 只在选了 Tailwind 时才需要放行，
-      // 而且必须是**文件级 overrides**：全局重开会把生态配置的放行清单一起丢掉。
-      if (atomic === 'tailwind') {
-        if (!/overrides: \[/.test(text)) problems.push('选了 Tailwind 却没有 overrides 块');
+      const themed = (plan?.cssEntries ?? []).filter((entry) => {
+        // `~/assets/...` 是写进 nuxt.config.ts 的别名；模板在生成区里对应 `app/assets/...`。
+        // `virtual:uno.css` 这类非文件入口自然落空，existsSync 会挡住。
+        const file = join(TEMPLATE_ROOT, 'scripts/templates/generated/app', entry.replace(/^~\//, ''));
+        return existsSync(file) && /\n\s*@theme\b/.test(readFileSync(file, 'utf8'));
+      });
+      const hasOverrides = /^\s*overrides: \[/m.test(text);
+      if (themed.length && !hasOverrides) {
+        problems.push(`产物有带 @theme 的入口（${themed.join(', ')}）却没有 overrides 块`);
+      }
+      if (!themed.length && hasOverrides) {
+        problems.push('没有带 @theme 的入口却写了 overrides（会白白放宽别人的规则）');
+      }
+      if (themed.length) {
+        // 为什么必须是**文件级 overrides**：全局重开会把生态配置的放行清单一起丢掉。
         const key = preprocessor === 'sass' ? 'scss/at-rule-no-unknown' : 'at-rule-no-unknown';
-        if (!text.includes(`'${key}': null`)) problems.push(`Tailwind 覆盖块应关掉 ${key}`);
-        if (!text.includes("'import-notation': null")) problems.push('Tailwind 覆盖块应关掉 import-notation');
-      } else if (/^\s*overrides: \[/m.test(text)) {
-        problems.push('没选 Tailwind 却写了 overrides（会白白放宽别人的规则）');
+        if (!text.includes(`'${key}': null`)) problems.push(`@theme 覆盖块应关掉 ${key}`);
+        if (!text.includes("'import-notation': null")) problems.push('@theme 覆盖块应关掉 import-notation');
+        for (const entry of themed) {
+          const name = entry.split('/').pop();
+          if (!text.includes(`'**/assets/styles/${name}'`)) problems.push(`${name} 没被写进 overrides.files`);
+        }
       }
       return problems;
     };
 
     for (const preprocessor of ['none', 'sass', 'less']) {
       for (const atomic of ['none', 'tailwind']) {
-        const label = `preprocessor=${preprocessor} / atomic=${atomic}`;
-        const ctx = ctxOf({ preprocessor, atomic, lintTools: ['stylelint'] });
-        const { text, missing } = renderTemplate(template, ctx.templateVars);
-        eq(missing, [], `${label}：模板占位符全部有声明`);
-        eq(audit(text, ctx.plan.devDeps, { preprocessor, atomic }), [], `${label}：配置应可跑`);
+        // ui 也要枚举：Nuxt UI 自带 tailwind 入口，是「按 atomic 分叉」漏掉的那一半。
+        for (const ui of ['none', 'nuxt-ui']) {
+          const label = `ui=${ui} / preprocessor=${preprocessor} / atomic=${atomic}`;
+          const ctx = ctxOf({ ui, preprocessor, atomic, lintTools: ['stylelint'] });
+          const { text, missing } = renderTemplate(template, ctx.templateVars);
+          eq(missing, [], `${label}：模板占位符全部有声明`);
+          eq(audit(text, ctx.plan.devDeps, { preprocessor, plan: ctx.plan }), [], `${label}：配置应可跑`);
 
-        // 脚本必须显式 --config：否则 stylelint 会给每个命中文件向上找配置，
-        // 走进 scripts/templates/ 就撞上未渲染的模板（ignoreFiles 挡不住，解析发生在过滤之前）。
-        const scripts = ctx.sections['package.json'].SCRIPTS;
-        for (const name of ['lint:style', 'lint:style:fix']) {
-          const line = scripts.split('\n').find((row) => row.includes(`"${name}":`));
-          assert(Boolean(line), `${label}：应有 ${name} 脚本`);
-          includes(line, '--config stylelint.config.mjs', `${label}：${name} 必须显式 --config`);
+          // 脚本必须显式 --config：否则 stylelint 会给每个命中文件向上找配置，
+          // 走进 scripts/templates/ 就撞上未渲染的模板（ignoreFiles 挡不住，解析发生在过滤之前）。
+          const scripts = ctx.sections['package.json'].SCRIPTS;
+          for (const name of ['lint:style', 'lint:style:fix']) {
+            const line = scripts.split('\n').find((row) => row.includes(`"${name}":`));
+            assert(Boolean(line), `${label}：应有 ${name} 脚本`);
+            includes(line, '--config stylelint.config.mjs', `${label}：${name} 必须显式 --config`);
+          }
         }
       }
     }
@@ -2324,16 +2349,51 @@ function simulateInstalled(dir) {
       strippedCtx.plan,
     ));
     assert(
-      audit(strippedRendered.text, strippedCtx.plan.devDeps, { preprocessor: 'less' }).length > 0,
+      audit(strippedRendered.text, strippedCtx.plan.devDeps, { preprocessor: 'less', plan: strippedCtx.plan }).length > 0,
       '变异：摘掉插件后审计必须报红',
     );
 
     // 变异对照二：把规则名换回已被移除的核心名 → 审计必须报出来。
     const reverted = template.replace('{{stylelintIndentRule}}', 'indentation: 2,');
+    const revertedCtx = ctxOf({ preprocessor: 'none', lintTools: ['stylelint'] });
     assert(
-      audit(renderTemplate(reverted, ctxOf({ preprocessor: 'none', lintTools: ['stylelint'] }).templateVars).text, ['@stylistic/stylelint-plugin'])
+      audit(renderTemplate(reverted, revertedCtx.templateVars).text, revertedCtx.plan.devDeps, { plan: revertedCtx.plan })
         .some((p) => p.includes('已移除')),
       '变异：把规则名换回 indentation 后必须报红',
+    );
+
+    // 变异对照三：把放行块清空 —— 复现「按 atomic 分叉」的旧行为。
+    // Nuxt UI 那条选择（atomic=none）在旧实现下正好渲染出空串，这里必须报红。
+    const nuxtUiCtx = ctxOf({ ui: 'nuxt-ui', preprocessor: 'none', atomic: 'none', lintTools: ['stylelint'] });
+    const noOverride = renderTemplate(template, { ...nuxtUiCtx.templateVars, stylelintOverrides: '' });
+    assert(
+      audit(noOverride.text, nuxtUiCtx.plan.devDeps, { plan: nuxtUiCtx.plan })
+        .some((p) => p.includes('却没有 overrides 块')),
+      '变异：Nuxt UI 产物丢掉 overrides 后审计必须报红（证明判据不是只看 atomic）',
+    );
+
+    // 变异对照四：把 ui-nuxt.css 从 files 清单里摘掉 → 必须报红（漏一个文件就等于没覆盖）。
+    const droppedFile = renderTemplate(template, {
+      ...nuxtUiCtx.templateVars,
+      stylelintOverrides: nuxtUiCtx.templateVars.stylelintOverrides
+        .replace(", '**/assets/styles/ui-nuxt.css'", ''),
+    });
+    assert(
+      audit(droppedFile.text, nuxtUiCtx.plan.devDeps, { plan: nuxtUiCtx.plan })
+        .some((p) => p.includes('ui-nuxt.css 没被写进')),
+      '变异：overrides.files 漏掉 ui-nuxt.css 后审计必须报红',
+    );
+
+    // 变异对照五：没有 @theme 入口却写了 overrides → 也要报红（否则会退化成「有块就放行」）。
+    const plainCtx = ctxOf({ preprocessor: 'none', atomic: 'none', lintTools: ['stylelint'] });
+    const strayOverride = renderTemplate(template, {
+      ...plainCtx.templateVars,
+      stylelintOverrides: nuxtUiCtx.templateVars.stylelintOverrides,
+    });
+    assert(
+      audit(strayOverride.text, plainCtx.plan.devDeps, { plan: plainCtx.plan })
+        .some((p) => p.includes('白白放宽')),
+      '变异：无 @theme 入口却写 overrides 必须报红',
     );
 
     // 真引擎跑一遍：产物 package.json 与配置文件都得带上上面这些。
@@ -2342,6 +2402,14 @@ function simulateInstalled(dir) {
     eq(code, 0, `初始化退出码（${out.text('error')}）`);
     includes(readText(dir, 'package.json'), '--config stylelint.config.mjs', '产物 lint:style 要带 --config');
     includes(readText(dir, 'stylelint.config.mjs'), "'@stylistic/less/indentation': 2", '产物配置要用 less 命名空间的缩进规则');
+
+    // Nuxt UI 自带 tailwind 入口：真产物必须把两份文件都覆盖上（不是只看 atomic）。
+    const uiDir = freshRepo('b23-nuxt-ui');
+    const uiRun = await initRepo(uiDir, { ui: 'nuxt-ui', preprocessor: 'none', atomic: 'none', lintTools: ['stylelint'] });
+    eq(uiRun.code, 0, `Nuxt UI 组初始化退出码（${uiRun.out.text('error')}）`);
+    const uiConfig = readText(uiDir, 'stylelint.config.mjs');
+    includes(uiConfig, "'**/assets/styles/tailwind.css'", 'Nuxt UI 产物的 overrides 要覆盖 tailwind.css');
+    includes(uiConfig, "'**/assets/styles/ui-nuxt.css'", 'Nuxt UI 产物的 overrides 要覆盖 ui-nuxt.css');
   });
 
   g.check('B24 安全响应头候选：零配置注册，SSG 下只提示不阻断', async () => {
@@ -2604,6 +2672,42 @@ function simulateInstalled(dir) {
     const seoRule = OPTIONS.rules.find((rule) => rule.id === 'seo-x-hybrid');
     eq(seoRule.level, 'warn', 'seo-x-hybrid 的级别');
     includes(seoRule.message, 'robots: false', '提示里要给出「标记为不索引」的修法');
+  });
+
+  g.check('B28 Nuxt UI 默认关掉自托管字体（抓不到 Google 时 dev 是整站 500，不是降级）', async () => {
+    // 2026-12-03 实测（同一台机器，两次正反对照）：
+    //   @nuxt/ui 会自动注册 @nuxt/fonts → 启动即抓 fonts.google.com 的字体元数据 →
+    //   抓不到时 dev 的 SSR worker 在未处理的 fetch 失败里退出 → 之后每个请求都是
+    //   `500 IPC connection closed`（不是「字体没自托管」那种温和降级）。
+    //   把 `ui: { fonts: false }` 加回去，同一份产物立刻 200，且日志里一条 fonts.google.com 都没有。
+    // 为什么写进候选而不是只写进 README：这是「选了就起不来」的默认值问题，用户不该先撞墙再读文档。
+    const nuxtUi = BY_KEY.get('ui').options.find((opt) => opt.value === 'nuxt-ui');
+    assert(nuxtUi, 'ui 组应有 nuxt-ui 候选');
+    const audit = (config) => (/fonts:\s*false/.test(config ?? '') ? [] : ['缺少 ui.fonts: false']);
+    eq(audit(nuxtUi.config), [], 'nuxt-ui 候选的 config 应带 ui.fonts: false');
+    // 这个键不能和别人抢：同组其他 ui 候选、以及任何多选组候选都不能也用 `ui:`
+    const uiKeyOwners = OPTIONS.groups
+      .flatMap((grp) => grp.options.map((opt) => ({ group: grp.key, value: opt.value, config: opt.config ?? '' })))
+      .filter((item) => /^ui:/m.test(item.config));
+    eq(uiKeyOwners.map((item) => `${item.group}/${item.value}`), ['ui/nuxt-ui'], '`ui:` 顶层键只应由 nuxt-ui 独占');
+    includes(nuxtUi.deps.join(','), 'tailwindcss', 'nuxt-ui 必须显式装 tailwindcss（@nuxt/ui 不代装）');
+
+    // 真引擎落盘：这段必须出现在产物的 MODULE_OPTIONS 里，而不是只躺在 options.json。
+    const dir = freshRepo('b28');
+    const { code, out } = await initRepo(dir, { ui: 'nuxt-ui', lintTools: [] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const config = readText(dir, 'nuxt.config.ts');
+    includes(config, 'fonts: false', '产物 nuxt.config.ts 应带 ui.fonts: false');
+    // 注意比的是**marker 行**而不是裸键名：文件顶部的注释把八个区间名都列了一遍。
+    assert(
+      config.indexOf('fonts: false') < config.indexOf('// >>> TEMPLATE:VITE'),
+      'ui 段应落在 MODULE_OPTIONS 区间内',
+    );
+
+    // 变异一：改成 true（用户照文档打开）→ 审计必须报红。
+    assert(audit((nuxtUi.config ?? '').replace('fonts: false', 'fonts: true')).length === 1, '变异：fonts: true 必须报红');
+    // 变异二：整段删掉（退回模板默认）→ 审计必须报红。
+    assert(audit('').length === 1, '变异：没有 config 必须报红');
   });
 }
 

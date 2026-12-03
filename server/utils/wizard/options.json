@@ -140,7 +140,8 @@
           ],
           "allowBuilds": [
             "vue-demi"
-          ]
+          ],
+          "config": "ui: {\n  // Nuxt UI 会自动注册 @nuxt/fonts，而它在启动时就去抓 fonts.google.com 的字体元数据。\n  // 抓不到（内网 / 国内网络 / 断网）时那不是「降级」而是**整站 500**：dev 的 SSR worker\n  // 在未处理的 fetch 失败里退出，之后每个请求都是 IPC connection closed（实测）。\n  // 模板的受众拿不到 Google 是常态，所以默认关掉；要自托管字体就删掉这一行，\n  // 前提是构建机与开发机都能访问 fonts.google.com。\n  fonts: false,\n},"
         },
         {
           "value": "vuetify",

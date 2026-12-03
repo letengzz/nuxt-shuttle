@@ -512,7 +512,7 @@ export function buildTemplateVars(selection, plan) {
         ? `${rule}: 'tab',`
         : `${rule}: ${stylelintIndent},`;
     })(),
-    /** Tailwind v4 的 `@theme` 需要放行；没选 Tailwind 时必须留空。
+    /** Tailwind v4 的 `@theme` 需要放行；产物里没有这类入口时必须留空。
      *
      * 为什么要按语法分叉规则名：`at-rule-no-unknown` 在三种方案下不是同一条规则 ——
      * 纯 CSS 与 Less 用的是核心规则（Less 的生态配置把它重开并只放行 `@plugin`），
@@ -521,26 +521,41 @@ export function buildTemplateVars(selection, plan) {
      *
      * 为什么用 overrides 而不是全局 `ignoreAtRules`：全局重写这条规则会把上游的
      * 放行清单一起丢掉 —— 实测把核心规则重开成 `ignoreAtRules: ['theme']` 之后，
-     * `tokens.scss` 里的 `@each` 立刻变成「未知 at-rule」。限定到 tailwind 入口这一个文件，
-     * 其余文件的规则保持上游默认。 */
-    stylelintOverrides: selection.atomic === 'tailwind'
-      ? [
-          '  overrides: [',
-          '    {',
-          "      // Tailwind v4 是 CSS-first 配置，`@theme` 是它自己的 at-rule，",
-          "      // 标准配置与生态配置都不认识。只在这一个文件里关掉「未知 at-rule」这一条，",
-          '      // 别的规则照常生效。',
-          "      // 同理 `@import 'tailwindcss'` 必须是裸包名（url() 解析不到包），",
-          '      // 而标准配置的 import-notation 要求 url() —— 一起关掉，否则一键修复会把导入改坏。',
-          "      files: ['**/assets/styles/tailwind.css'],",
-          `      rules: {`,
-          `        '${preprocessor === 'sass' ? 'scss/' : ''}at-rule-no-unknown': null,`,
-          "        'import-notation': null,",
-          '      },',
-          '    },',
-          '  ],',
-        ].join('\n')
-      : '',
+     * `tokens.scss` 里的 `@each` 立刻变成「未知 at-rule」。限定到这几个入口文件，
+     * 其余文件的规则保持上游默认。
+     *
+     * 判据是**产物里真实的样式入口**，不是 `atomic` 开关：Nuxt UI 自带一份
+     * `tailwind.css`（同样有 `@theme` 与裸包名 `@import`），它的 `ui-nuxt.css`
+     * 更是纯 `@theme`。此前只按 `atomic` 生成，于是 `ui=nuxt-ui, atomic=none`
+     * 的产物有 `@theme` 却拿不到放行 —— `lint:style` 三处报错退 1，
+     * `lint:style:fix` 还会把 `@import 'tailwindcss'` 改写成 `url('tailwindcss')`
+     * 而 Tailwind 解析不到包名（两处都实测过）。 */
+    stylelintOverrides: (() => {
+      // 只认这两类入口：它们的模板里写着 Tailwind 自己的 at-rule。
+      const themed = new Set(['tailwind.css', 'ui-nuxt.css']);
+      const files = [...new Set(
+        plan.cssEntries
+          .filter((entry) => themed.has(entry.split('/').pop() ?? ''))
+          .map((entry) => `'**/assets/styles/${entry.split('/').pop()}'`),
+      )];
+      if (!files.length) return '';
+      return [
+        '  overrides: [',
+        '    {',
+        "      // Tailwind v4 是 CSS-first 配置，`@theme` 是它自己的 at-rule，",
+        "      // 标准配置与生态配置都不认识。只在入口文件里关掉「未知 at-rule」这一条，",
+        '      // 别的规则照常生效。',
+        "      // 同理 `@import 'tailwindcss'` 必须是裸包名（url() 解析不到包），",
+        '      // 而标准配置的 import-notation 要求 url() —— 一起关掉，否则一键修复会把导入改坏。',
+        `      files: [${files.join(', ')}],`,
+        `      rules: {`,
+        `        '${preprocessor === 'sass' ? 'scss/' : ''}at-rule-no-unknown': null,`,
+        "        'import-notation': null,",
+        '      },',
+        '    },',
+        '  ],',
+      ].join('\n');
+    })(),
     /** eslint.config.mjs：开启 Prettier 时才有这行 import（包在 prettier 选项的 devDeps 里） */
     eslintPrettierImport: prettierOn ? "import prettier from 'eslint-config-prettier';" : '',
     /** eslint.config.mjs：withNuxt() 的第一个实参。Prettier 关闭时不传 —— 传了会把缩进/引号/分号规则一起关掉 */
