@@ -84,6 +84,9 @@ export const KEEP_FILES = [
   // 「覆盖区」的模板本体：留着才能重放与审计，也才说得清首页是从哪来的
   'scripts/templates/baseline/app/pages/index.vue',
   'scripts/templates/baseline/server/api/health.get.ts',
+  // 产物 README 的模板：仓库根 README 是「模板本体」的说明书（教人打开 /setup），
+  // 产物里那份必须是产物向的（见 baseline.mjs 的 BASELINE_TARGETS）
+  'scripts/templates/baseline/README.md',
 ];
 
 /**

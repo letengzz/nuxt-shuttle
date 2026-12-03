@@ -25,7 +25,7 @@
           "value": "element-plus",
           "label": "Element Plus",
           "desc": "国内生态最全的 Vue 3 组件库",
-          "note": "element-plus + @element-plus/nuxt（自动导入）+ element-plus/dist/index.css",
+          "note": "element-plus + @element-plus/nuxt（自动导入）+ dist/index.css（另带 2.9 KB 暗色变量，只在 .dark 下生效）",
           "deps": [
             "element-plus"
           ],
@@ -39,6 +39,10 @@
           "css": [
             {
               "path": "element-plus/dist/index.css",
+              "slot": "ui"
+            },
+            {
+              "path": "element-plus/theme-chalk/dark/css-vars.css",
               "slot": "ui"
             }
           ]

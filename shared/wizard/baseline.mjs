@@ -22,17 +22,26 @@ export const GENERATED_ROOT = 'scripts/templates/generated';
 /**
  * 需要被基线覆盖的相对路径。每一项都必须在 `BASELINE_ROOT` 下有同名模板。
  *
- * 只列两个文件，各有明确理由：
+ * 只列三个文件，各有明确理由：
  *   · `app/pages/index.vue` —— 引导期它是「把人送到 /setup」的重定向页，必须换成真正的首页；
- *   · `server/api/health.get.ts` —— Dockerfile 的 HEALTHCHECK 要靠它，而引导期不需要它。
+ *   · `server/api/health.get.ts` —— Dockerfile 的 HEALTHCHECK 要靠它，而引导期不需要它；
+ *   · `README.md` —— 仓库根目录那份 README 是**模板本体**的说明书：它教人 `pnpm dev` 打开
+ *     选择页、点「初始化项目」，还逐段解释 marker 与选项。产物里这些全都不存在了，
+ *     留着它就是一份「照着做必然失败」的文档（实测：产物首页都写着 `pnpm gates`，
+ *     而 README 第 3 节还在教人打开 /setup）。换成产物向的说明，是这一区唯一「面向读者」的条目。
  *
  * 「能不覆盖就不覆盖」是这一区的纪律：每多列一个文件，就多一次覆盖用户改动的风险。
  * 引导期的 `app/app.vue`（`NuxtRouteAnnouncer` + `NuxtPage`）本身就已是产物的最终形态，
  * 所以不列 —— 它没有可覆盖的内容。
+ *
+ * README 的风险与其它两项不同：它是**纯文档**，覆盖不会让任何命令失效，也不会碰到 marker
+ * 区间（因此 `init --check` 的漂移检测不看它 —— 详见 runCheck：漂移只比对依赖、marker 区间、
+ * 引导器残留、被删文件复活与锁）。用户想留着自己的 README，覆盖后重新写一遍即可。
  */
 export const BASELINE_TARGETS = [
   'app/pages/index.vue',
   'server/api/health.get.ts',
+  'README.md',
 ];
 
 /** 模板文件的仓库内相对路径 */

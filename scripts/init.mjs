@@ -737,6 +737,16 @@ function removeFiles(root, files, allowed, report, failures) {
  *   候选目录 = 内置清单 ∪ 每个文件所在目录，按深度**从深到浅**处理，
  *   否则删掉 app/pages/setup 之后 app/pages 仍然「非空」，永远清不掉。
  *   误传目录进来不会报错，只会静默地少清理一层 —— 回滚后留下空目录就是这么来的。
+ *
+ * 删完一层要继续往上走（2026-12-04 第 23 轮实测）：`app/components/wizard` 清掉之后
+ * `app/components` 也空了，但当时的候选集里没有它，于是产物里留着 `app/components`、
+ * `app/utils`、`server/utils` 三个**空壳目录**（它们只被引导器占用过）。
+ * 现在每删掉一层就再看一层父目录 —— 判据不变，仍然是「读起来为空才删」。
+ *
+ * 向上走的边界有两条，缺一不可：
+ *   ① 到**顶层目录**就停（相对路径里不再有 `/` 的，如 `app` / `server` / `shared`）：
+ *      产物该不该有 `app/` 不是清理逻辑能决定的，删掉它是灾难性的；
+ *   ② 保留目录（KEEP_DIRS）不碰 —— 与其它删除动作共用同一份判据。
  */
 function pruneEmptyDirs(root, removedFilePaths, report) {
   const candidates = new Set(PRUNE_DIRS);
@@ -747,22 +757,45 @@ function pruneEmptyDirs(root, removedFilePaths, report) {
 
   const ordered = [...candidates].sort((a, b) => b.split('/').length - a.split('/').length);
   for (const rel of ordered) {
-    let abs;
-    try {
-      abs = safeJoin(root, rel);
-    } catch {
-      continue;
-    }
-    try {
-      if (!existsSync(abs) || !statSync(abs).isDirectory()) continue;
-      if (readdirSync(abs).length === 0) {
-        rmdirSync(abs);
-        report.prunedDirs.push(rel);
+    // 从候选目录开始，一路往上删「因此变空」的父目录（每层都重新判空）。
+    // depth > 0 表示「这是被上一层删空带出来的父目录」—— 父目录必须是嵌套路径，
+    // 顶层目录（`app` / `server` / `.github`）只在它自己被显式列进 PRUNE_DIRS 时才处理。
+    let current = rel;
+    for (let depth = 0; isPrunableRel(current, depth); depth++) {
+      let abs;
+      try {
+        abs = safeJoin(root, current);
+      } catch {
+        break;
       }
-    } catch {
-      // 目录不存在或被占用：忽略。清理是尽力而为，不是断言。
+      try {
+        if (!existsSync(abs) || !statSync(abs).isDirectory()) break;
+        if (readdirSync(abs).length > 0) break;
+        rmdirSync(abs);
+        report.prunedDirs.push(current);
+      } catch {
+        // 目录不存在或被占用：忽略。清理是尽力而为，不是断言。
+        break;
+      }
+      current = dirname(current);
     }
   }
+}
+
+/**
+ * 这个相对路径还允许被清理吗（`pruneEmptyDirs` 的向上走边界）。
+ *
+ * 判据三条，缺一不可：
+ *   ① 非空、不是 `.`；
+ *   ② `depth > 0`（被删空带出来的父目录）时必须是嵌套路径 —— 顶层目录是产物的骨架，
+ *      删不删由 PRUNE_DIRS 决定，不由「它刚好空了」决定；
+ *   ③ 不在保留清单里（`isKeptPath` 同时覆盖 KEEP_FILES 与 KEEP_DIRS）。
+ */
+function isPrunableRel(rel, depth) {
+  const normalized = String(rel ?? '').replaceAll('\\', '/');
+  if (!normalized || normalized === '.') return false;
+  if (depth > 0 && !normalized.includes('/')) return false;
+  return !isKeptPath(normalized);
 }
 
 /**

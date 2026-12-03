@@ -69,6 +69,7 @@ import {
   rewriteSection,
 } from '../shared/wizard/sections.mjs';
 import { KEEP_FILES, WIZARD_FILES, isKeptPath } from '../shared/wizard/whitelist.mjs';
+import { BASELINE_TARGETS } from '../shared/wizard/baseline.mjs';
 import { runCli as engineCli, internals as engineInternals, parseArgs as engineParseArgs, safeJoin } from './init.mjs';
 import { enumerate, parseArgs as matrixParseArgs, scan as scanMatrix, templateOnlySkipReason } from './matrix.mjs';
 import { lineReader, runCommand } from './lib/proc.mjs';
@@ -1604,6 +1605,9 @@ function simulateInstalled(dir) {
       '~/assets/styles/tokens.scss',
       '~/assets/styles/base.css',
       'element-plus/dist/index.css',
+      // 暗色变量（`html.dark` 选择器）必须排在基础样式之后，否则会被基础变量盖回去。
+      // 为什么它必须存在、为什么不能只声明 dist/index.css，见 B32。
+      'element-plus/theme-chalk/dark/css-vars.css',
     ], '槽位顺序');
   });
 
@@ -2875,6 +2879,136 @@ function simulateInstalled(dir) {
     includes(snapshot.plan.devDeps.join(','), '@vitest/coverage-v8', '快照的 devDeps 应含覆盖率插件');
     includes(readText(dir, '.gitignore'), 'coverage', '产物 .gitignore 仍排除 coverage');
     includes(readText(dir, 'stylelint.config.mjs'), '**/coverage/**', '产物 stylelint 配置仍排除 coverage');
+  });
+
+  g.check('B30 覆盖区把仓库根 README 换成「产物向」的说明', async () => {
+    // 实测背景（2026-12-04 第 23 轮）：根目录 README 是**模板本体**的说明书 —— 第一节教人
+    // `pnpm dev` 打开 /setup、点「初始化项目」，后面逐段解释 marker 区间与选项语义。
+    // 产物里这两样都不存在了（选择页与接口按白名单删掉），README 却原样留着：
+    // 照它做第一步就失败（`/setup` 404），而首页「下一步」第 4 条写的已经是 `pnpm run gates`。
+    // 这是产物体积之外唯一「面向读者」的模板残留，所以单独给它一个基线覆盖项。
+    const rel = 'README.md';
+    const audit = (text) => {
+      const problems = [];
+      if (/\/setup/.test(text)) problems.push('还在教人打开 /setup（产物里那个页面已经删了）');
+      if (text.includes('初始化项目')) problems.push('还在教人点「初始化项目」按钮');
+      if (!text.includes('template.config.json')) problems.push('没说清 template.config.json 是什么');
+      if (!text.includes('pnpm check')) problems.push('没告诉用户怎么查漂移（pnpm check）');
+      if (!text.includes('pnpm gates')) problems.push('没告诉用户门禁怎么跑（pnpm gates）');
+      return problems;
+    };
+
+    assert(BASELINE_TARGETS.includes(rel), 'README.md 必须在 BASELINE_TARGETS 里，否则产物留着模板说明书');
+    // 顺序也是契约：verify 第 8 项拿 BASELINE_TARGETS[0] 当「基线首页」，别往前插新条目
+    eq(BASELINE_TARGETS[0], 'app/pages/index.vue', 'BASELINE_TARGETS[0] 必须仍是基线首页（verify 依赖它）');
+
+    const tpl = readText(TEMPLATE_ROOT, `scripts/templates/baseline/${rel}`);
+    eq(audit(tpl), [], '产物 README 模板里不该再出现引导期的操作指引');
+    // 变异对照：把模板说明书的一句话塞回去、抽掉漂移检测的说明，两条都必须报红
+    assert(audit(`${tpl}\n首次 pnpm dev 会打开 /setup 选择页。`).length === 1, '变异：出现 /setup 必须报红');
+    assert(audit(tpl.replaceAll('pnpm check', 'pnpm verify')).length === 1, '变异：抽掉 pnpm check 必须报红');
+
+    // 真引擎落盘：产物的 README 必须**已经被替换**（模板躺在 scripts/ 里不算数）
+    const dir = freshRepo('b30');
+    const { code, out } = await initRepo(dir, {});
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    eq(audit(readText(dir, rel)), [], '产物 README 必须是产物向的，不能还是模板说明书');
+    includes(readText(dir, rel), '由 **nuxt-shuttle** 自举模板初始化而来', '产物 README 要说明来历');
+  });
+
+  g.check('B31 清空目录向上走：只删「因此变空」的父目录，顶层骨架不动', async () => {
+    // 实测（第 23 轮）：删掉 `app/components/wizard/` 之后 `app/components/` 也空了，
+    // 但候选集只有「PRUNE_DIRS ∪ 每个被删文件所在目录」，父目录不在其中 ——
+    // 于是产物里留着 `app/components`、`app/utils`、`server/utils` 三个空壳目录。
+    // git 不跟踪空目录，所以它们只污染工作树；但「引导器唯一占用过的目录留在产物里」
+    // 本身就是残留，和第 16 轮把 `.github` 收掉是同一类问题。
+    const dir = freshRepo('b31');
+    // 沙箱里是**未初始化**的模板，所以真的把三个引导器目录里的文件删掉，
+    // 拿这份清单当 `removedFilePaths` —— 只有这样才能复现「父目录因此变空」。
+    const killed = [];
+    for (const dirRel of ['app/components/wizard', 'app/utils/wizard', 'server/utils/wizard']) {
+      for (const name of readdirSync(join(dir, dirRel))) {
+        unlinkSync(join(dir, dirRel, name));
+        killed.push(`${dirRel}/${name}`);
+      }
+    }
+    assert(killed.length > 0, '沙箱里应当有引导器文件可删');
+    // 顺带一个纯合成的三层路径：用来验证「向上走只到嵌套层，顶层目录不动」
+    writeText(dir, 'probeRoot/nested/deeper/x.txt', 'probe\n');
+    unlinkSync(join(dir, 'probeRoot/nested/deeper/x.txt'));
+    killed.push('probeRoot/nested/deeper/x.txt');
+
+    const report = { prunedDirs: [] };
+    engineInternals.pruneEmptyDirs(dir, killed, report);
+    for (const rel of ['app/components', 'app/utils', 'server/utils', 'probeRoot/nested', 'probeRoot/nested/deeper']) {
+      assert(!exists(dir, rel), `${rel} 应该被一起收掉（它只被引导器占用过）`);
+    }
+    // 顶层的产物骨架一律不动：删 `app/` 或 `server/` 不是清理逻辑能决定的事
+    for (const rel of ['app', 'server', 'probeRoot', 'app/pages']) {
+      assert(exists(dir, rel), `${rel} 是产物骨架，空不空都不该被清理掉`);
+    }
+
+    // 变异：父目录里放一个用户文件 → 它就不再「读起来是空的」，必须原样保留
+    const dir2 = freshRepo('b31b');
+    writeText(dir2, 'app/components/wizard/probe.vue', 'probe\n');
+    writeText(dir2, 'app/components/mine.vue', 'user file\n');
+    unlinkSync(join(dir2, 'app/components/wizard/probe.vue'));
+    engineInternals.pruneEmptyDirs(dir2, ['app/components/wizard/probe.vue'], { prunedDirs: [] });
+    assert(exists(dir2, 'app/components/mine.vue'), '父目录里有用户文件时，绝不能连带删掉它');
+
+    // 真引擎：默认产物里三个空壳目录都不该再出现
+    const dir3 = freshRepo('b31c');
+    const { code } = await initRepo(dir3, {});
+    eq(code, 0, '初始化退出码');
+    for (const rel of ['app/components', 'app/utils', 'server/utils']) {
+      assert(!exists(dir3, rel), `产物里不该留下空壳目录 ${rel}`);
+    }
+    assert(exists(dir3, 'app/pages/index.vue'), '基线首页必须还在');
+  });
+
+  g.check('B32 暗色组件库入口与覆盖率报表口径', async () => {
+    // ① element-plus 的暗色不是「自动的」：组件样式在 dist/index.css，暗色变量单独一份
+    //    `theme-chalk/dark/css-vars.css`（2.9 KB，选择器是 `html.dark`）。实测 dist/index.css
+    //    里 `html.dark` 出现 **0 次** —— 只声明前者时，选了 Color Mode 之后 `<html>` 上确实挂了
+    //    `.dark`，但只有页面背景跟着变、组件一点不变，而界面上什么都不会报错。
+    const el = BY_KEY.get('ui').options.find((opt) => opt.value === 'element-plus');
+    const auditCss = (cand) => {
+      const paths = (cand.css ?? []).map((entry) => entry.path);
+      const gaps = [];
+      if (!paths.includes('element-plus/dist/index.css')) gaps.push('缺基础样式 dist/index.css');
+      if (!paths.includes('element-plus/theme-chalk/dark/css-vars.css')) gaps.push('缺暗色变量 css-vars.css');
+      return gaps;
+    };
+    eq(auditCss(el), [], 'element-plus 候选应同时声明基础样式与暗色变量');
+    // 变异：抽掉暗色那份 → 审计必须报红（否则这条断言只是在复述声明）
+    eq(auditCss({ ...el, css: el.css.filter((entry) => !entry.path.includes('/dark/')) }), ['缺暗色变量 css-vars.css'], '变异：少了暗色入口必须报红');
+
+    // 顺序：同一 ui 槽里暗色必须排在基础样式**之后**（按声明序），否则会被基础变量盖回去
+    const entries = ctxOf({ ui: 'element-plus', modules: ['color-mode'] }).plan.cssEntries;
+    const atBase = entries.indexOf('element-plus/dist/index.css');
+    const atDark = entries.indexOf('element-plus/theme-chalk/dark/css-vars.css');
+    assert(atBase >= 0 && atDark > atBase, `暗色入口应排在基础样式之后，实际 ${JSON.stringify(entries)}`);
+
+    // ② 覆盖率报表只该统计代码：v8 只转换被 import 的模块，样式与语言包于是以 0% 单独占行。
+    //    实测排除前三行 0%（base.css / tokens.less / en.json），排除后报表只剩 .ts 与 .vue。
+    const vt = readText(TEMPLATE_ROOT, 'scripts/templates/generated/vitest.config.ts');
+    const auditCoverage = (text) => {
+      const gaps = [];
+      if (!/coverage:\s*{/.test(text)) gaps.push('没有 coverage 配置块');
+      for (const glob of ["'app/assets/**'", "'i18n/**'", "'public/**'", "'**/*.d.ts'"]) {
+        if (!text.includes(glob)) gaps.push(`exclude 缺 ${glob}`);
+      }
+      return gaps;
+    };
+    eq(auditCoverage(vt), [], 'vitest 配置应排除样式与语言包');
+    // 变异：抽掉 i18n 那一条 → 必须报红
+    eq(auditCoverage(vt.replace("'i18n/**', ", '')), ["exclude 缺 'i18n/**'"], '变异：少一条排除必须报红');
+
+    // 真引擎落盘：产物里的 vitest.config.ts 也要带上（模板躺着不算数）
+    const dir = freshRepo('b32');
+    const { code } = await initRepo(dir, { engineering: ['test'] });
+    eq(code, 0, '初始化退出码');
+    eq(auditCoverage(readText(dir, 'vitest.config.ts')), [], '产物 vitest.config.ts 应带排除清单');
   });
 }
 
