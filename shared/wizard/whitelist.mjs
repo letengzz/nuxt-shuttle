@@ -108,6 +108,10 @@ export const PRUNE_DIRS = [
   'server/api/wizard',
   'server/utils/wizard',
   'server/plugins',
+  // `.github/workflows` 会由「被删文件的 dirname」自动进候选，但删掉的只是最后一层：
+  // `.github` 本身仍为空目录陪在产物里（实测 2026-12-03）。它不是引导器目录，
+  // 只是引导器唯一占用过它的证据 —— 空着就该收掉，非空（用户自建 CI）则原样保留。
+  '.github',
 ];
 
 /** 白名单查表，供引擎与校验器共用。 */
