@@ -13,6 +13,10 @@ node_modules
 logs
 *.log
 
+# 测试覆盖率报告（`pnpm test:coverage` 的输出：HTML + clover.xml + json）。
+# 它只该留在本机：每次跑都会整份重写，提交进去就是一堆无法 review 的 diff。
+coverage
+
 # Misc
 .DS_Store
 .fleet

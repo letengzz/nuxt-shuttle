@@ -48,6 +48,10 @@ export default {
     '**/.nuxt/**',
     '**/.output/**',
     '**/dist/**',
+    // `pnpm test:coverage` 生成的 HTML 报告自带一份 `base.css`，`lint:style` 的
+    // `**/*.css` 会把它一起扫进去：跑过覆盖率之后 `lint:style` 就以一堆第三方
+    // 生成的样式报错退 2（实测 213 个报错）。报告目录不属于应用代码，排除。
+    '**/coverage/**',
     'scripts/**',
     'shared/**',
   ],
