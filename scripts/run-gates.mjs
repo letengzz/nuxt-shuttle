@@ -28,6 +28,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runCommand } from './lib/proc.mjs';
+import { isDirectRun } from './lib/entry.mjs';
 
 const TEMPLATE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const GATES_FILE = 'scripts/gates.json';
@@ -336,10 +337,9 @@ export async function runCli(argv) {
   return results.some((result) => result.state !== 'PASS') ? 1 : 0;
 }
 
-const isDirectRun = process.argv[1]
-  && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
-if (isDirectRun) {
+
+if (isDirectRun(import.meta.url)) {
   runCli(process.argv.slice(2))
     .then((code) => {
       process.exitCode = code;

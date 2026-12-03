@@ -62,6 +62,9 @@ export const KEEP_FILES = [
   'scripts/gates.json',
   // 引擎与校验器共用的子进程封装：删了它，`pnpm verify` 与 install 阶段都会立刻失败
   'scripts/lib/proc.mjs',
+  // 五个入口脚本共用的「是不是直接运行」判据：删了它，产物里所有脚本都成了空壳
+  // （它们会变成「只导出函数、什么都不做」—— 且退出码 0）
+  'scripts/lib/entry.mjs',
   // 共享层：引擎与服务端读同一份算法与白名单。删了它们，引擎就成了孤本，
   // 而「预览与执行一致」这条性质正是靠共用代码保证的。
   'shared/wizard/plan.mjs',

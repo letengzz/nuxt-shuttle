@@ -27,7 +27,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { BASELINE_TARGETS } from '../shared/wizard/baseline.mjs';
 import { buildPlanFromPicked, installCommands } from '../shared/wizard/plan.mjs';
@@ -42,6 +41,7 @@ import {
 } from '../shared/wizard/sections.mjs';
 import { KEEP_FILES, WIZARD_FILES } from '../shared/wizard/whitelist.mjs';
 import { runCommand } from './lib/proc.mjs';
+import { isDirectRun } from './lib/entry.mjs';
 
 /* ------------------------------------------------------------------ *
  * 常量
@@ -779,10 +779,9 @@ export async function runCli(argv) {
 }
 
 /** 直接运行才执行；被 import 时（init 的阶段 5、自测）只提供函数 */
-const isDirectRun = process.argv[1]
-  && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
-if (isDirectRun) {
+
+if (isDirectRun(import.meta.url)) {
   runCli(process.argv.slice(2))
     .then((code) => {
       process.exitCode = code;

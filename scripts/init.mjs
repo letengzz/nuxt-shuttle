@@ -37,7 +37,6 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { BASELINE_TARGETS, baselineTemplatePath, generatedTemplatePath } from '../shared/wizard/baseline.mjs';
 import {
@@ -66,6 +65,7 @@ import {
 } from '../shared/wizard/sections.mjs';
 import { KEEP_FILES, PRUNE_DIRS, WIZARD_FILES, isKeptPath } from '../shared/wizard/whitelist.mjs';
 import { runCommand } from './lib/proc.mjs';
+import { isDirectRun } from './lib/entry.mjs';
 import { runVerify } from './verify.mjs';
 
 /* ------------------------------------------------------------------ *
@@ -1729,10 +1729,9 @@ export async function runCli(argv, options = {}) {
 }
 
 /** 直接运行才执行；被 import 时（自测）只提供函数。 */
-const isDirectRun = process.argv[1]
-  && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
-if (isDirectRun) {
+
+if (isDirectRun(import.meta.url)) {
   runCli(process.argv.slice(2))
     .then((code) => {
       process.exitCode = code;
