@@ -156,6 +156,11 @@ UI 组件库的样式必须在你的业务样式**之前**。这个顺序在所�
 **两处的暗色令牌必须逐条相同**，否则会出现「系统深色的用户正常、手动切深色的用户掉色」
 这种只在个别人机器上复现的问题。selftest B17 在逐条比对，改配色时两处一起改。
 
+第三方组件库通常有自己的暗色开关，而且都不认 `.dark` 类：Arco 认 `body[arco-theme='dark']`，
+TDesign 认 `html[theme-mode='dark']`。与 Color Mode 同选而不同步时，症状是「一半界面变深、
+按钮与表格仍是亮的」，且不报任何错 —— 向导对这两种组合各给一条 `warn` 规则，出路是用一个
+watcher 把 `useColorMode().value` 同步到组件库自己的属性上。
+
 ## 安全：引导器是「能删文件能装依赖」的本地服务
 
 五道闸依次收紧，缺任何一条，一个本地 HTTP 接口就是提权入口：
@@ -201,7 +206,7 @@ node scripts/verify.mjs --skip-handwritten                # 你自己改过 nuxt
 node scripts/verify.mjs --typecheck-timeout 600           # 冷缓存机器上放宽第 12 项（默认 300 秒，范围 30～3600）
 node scripts/selftest.mjs                                # 引擎自测（含变异测试）
 node scripts/selftest.mjs --clean-sandbox                # 顺手回收旧的沙箱目录（默认永不删除，见下）
-node scripts/matrix.mjs --dry-run-all                    # 224 种有效组合全矩阵（名义 288，阻断 64）
+node scripts/matrix.mjs --dry-run-all                    # 272 种有效组合全矩阵（名义 336，阻断 64）
 node scripts/run-gates.mjs --list                        # 打印门禁清单
 ```
 
@@ -251,11 +256,11 @@ node scripts/run-gates.mjs
 
 ## 组合数与规则
 
-三维（UI 6 × 预处理器 4 × 原子化 3）+ 渲染模式 4，名义 288 种；剔除被 `block` 规则
-禁掉的 64 种（Nuxt UI + UnoCSS 16 种、Vuetify 实验性 48 种），**有效组合 224 种**，
+三维（UI 7 × 预处理器 4 × 原子化 3）+ 渲染模式 4，名义 336 种；剔除被 `block` 规则
+禁掉的 64 种（Nuxt UI + UnoCSS 16 种、Vuetify 实验性 48 种），**有效组合 272 种**，
 由 `scripts/matrix.mjs` 全矩阵扫描（数字由脚本实时统计，不写死）。
 
-这 224 只统计**单选组**（UI / 预处理器 / 原子化 / 渲染）。多选组（Nuxt 模块、工程开关、
+这 272 只统计**单选组**（UI / 预处理器 / 原子化 / 渲染）。多选组（Nuxt 模块、工程开关、
 代码检查工具）不参与矩阵枚举 —— 它们的组合由 B 组的分组断言覆盖，所以往多选组加候选
 不会改变这个数字，但必须同步 B 组里对应的计数断言。
 
@@ -322,6 +327,14 @@ node scripts/run-gates.mjs
   另外两个默认值值得知道：请求体上限 2 MB、限流 150 次 / 5 分钟（都可用 `security.requestSizeLimiter` /
   `security.rateLimiter` 调），以及**生产构建会丢弃 `console` 与 `debugger`**（`security.removeLoggers`，
   构建日志里那句 `drop: ['console','debugger']` 就是它）。
+- **TDesign 的 `pnpm dev` 依赖 `build.transpile`**：`tdesign-vue-next` 的 ESM 入口
+  `es/index.mjs` 顶部自己 `import './style/index.css'`；dev 下这个包被外部化、由 Node 直接加载，
+  遇到 `.css` 就报 `ERR_UNKNOWN_FILE_EXTENSION`（首页 500 白屏），而生产构建由 Vite 处理、
+  所以只在 `pnpm dev` 时才炸。引擎写进去的 `build: { transpile: ['tdesign-vue-next'] }` 就是为它准备的，别删。
+  样式入口同理要取 `dist/tdesign.css`（519 KB，含组件样式），不是 `es/style/index.css`
+  （19 KB，只有 `--td-*` 变量与滚动条基类）——换成后者是「组件全裸但不报任何错」。
+  构建日志里那句 `[vite:css][postcss] Invalid CSS calculation type` 来自它自身 CSS 的
+  `calc(336px - var(--td-comp-margin-l) * 2 - 0)`，不影响产物。
 - **依赖不写版本，等于把产物交给上游的 major**：2026-12 实测两处 —— `typescript` 装到 7.x 后
   `vue-tsc` 3.3 通过 `typescript/lib/*` 深层路径加载失败（选了严格模式时 `pnpm typecheck` 必红）；
   `eslint` 装到 10.x 后 typescript-eslint 8 的解析器不生效（`.ts` 一屏 `Parsing error`）。
