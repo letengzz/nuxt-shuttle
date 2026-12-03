@@ -91,6 +91,27 @@
           "config": "build: {\n  // @arco-design/web-vue 的 main 指向 CJS 产物，SSR 侧被外部化后默认导入会拿到 {\n  // default: ... }；交给 Vite 转译一遍最稳。\n  transpile: ['@arco-design/web-vue'],\n},"
         },
         {
+          "value": "tdesign",
+          "label": "TDesign Vue Next",
+          "desc": "腾讯系中后台组件库，MIT 许可，组件与图标全局注册",
+          "note": "tdesign + app/plugins/tdesign.ts + build.transpile + tdesign.css（无官方 Nuxt 模块，走插件全局注册）",
+          "deps": [
+            "tdesign-vue-next"
+          ],
+          "devDeps": [],
+          "modules": [],
+          "files": [
+            "app/plugins/tdesign.ts"
+          ],
+          "css": [
+            {
+              "path": "tdesign-vue-next/dist/tdesign.css",
+              "slot": "ui"
+            }
+          ],
+          "config": "build: {\n  // tdesign-vue-next 的 ESM 入口（es/index.mjs）自己 `import './style/index.css'`：\n  // dev 下它被外部化，由 Node 直接加载，遇到 .css 立刻 ERR_UNKNOWN_FILE_EXTENSION（500）；\n  // 生产构建由 Vite 处理，所以只在 pnpm dev 时炸。transpile 让 Vite 接手，样式一并处理。\n  transpile: ['tdesign-vue-next'],\n},"
+        },
+        {
           "value": "nuxt-ui",
           "label": "Nuxt UI",
           "desc": "面向 C 端的现代设计语言，自带深色模式",
@@ -1076,6 +1097,17 @@
         ]
       },
       "message": "两个暗色机制不会自动联动：Color Mode 只往 <html> 上挂 .dark / .light 类（本模板的 dark.css 与 tokens.* 就吃这个类），而 Arco 的暗色主题由 body[arco-theme='dark'] 这个属性驱动（见 @arco-design/web-vue/dist/arco.css）。结果是一半界面变深、Arco 的按钮与表格仍然是亮的，而且不报任何错。出路：初始化后在 app/plugins 里加一个 watcher，把 useColorMode().value 同步成 document.body.setAttribute('arco-theme', value === 'dark' ? 'dark' : 'light')；或者二选一 —— 只用 Arco 自己的暗色开关，或换掉 Arco 用 Nuxt UI（它自带 color-mode 集成）。不改的后果是暗色模式看起来「只生效一半」，用户多半会当成样式 bug 报给你。"
+    },
+    {
+      "id": "tdesign-x-color-mode",
+      "level": "warn",
+      "when": {
+        "ui": "tdesign",
+        "modules": [
+          "color-mode"
+        ]
+      },
+      "message": "两个暗色机制不会自动联动：Color Mode 只往 <html> 上挂 .dark / .light 类（本模板的 dark.css 与 tokens.* 就吃这个类），而 TDesign 的暗色主题由 :root[theme-mode='dark'] 这个属性驱动（见 tdesign-vue-next/dist/tdesign.css 第 185 行起的一整段变量）。结果是一半界面变深、TDesign 的按钮与表格仍然是亮的，而且不报任何错。出路：初始化后在 app/plugins 里加一个 watcher，把 useColorMode().value 同步成 document.documentElement.setAttribute('theme-mode', value)；或者二选一 —— 只用 TDesign 自己的暗色开关（TDesign 的 ConfigProvider 也有 theme 配置），或换掉它用 Nuxt UI（自带 color-mode 集成）。不改的后果是暗色模式「只生效一半」，用户多半会当成样式 bug 报给你。"
     },
     {
       "id": "device-x-ssg",
