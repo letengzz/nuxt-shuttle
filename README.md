@@ -91,6 +91,18 @@ nuxt-shuttle/
 | 样式基线 | `base.css`（固定）+ `tokens.*`（四选一） | 保留 `base.css` 与选中的那个变体，其余三个删除 |
 | 引擎区 | `scripts/` | 保留（可重跑、可审计） |
 
+还有第四类：**覆盖区** —— 初始化时必须被「换掉」的文件（不是删掉，也不是按选项生成），
+模板原样躺在 `scripts/templates/baseline/`：
+
+| 覆盖项 | 为什么必须换 |
+| --- | --- |
+| `app/pages/index.vue` | 引导期它是「把人送到 /setup」的重定向页，产物里 `/setup` 已经不存在 |
+| `server/api/health.get.ts` | Dockerfile 的 `HEALTHCHECK` 打的就是它，引导期不需要 |
+| `README.md` | 仓库根这份是**模板本体**的说明书：教人 `pnpm dev` 打开选择页、点「初始化项目」，还逐段解释 marker 与选项。产物里这些全没了，留着它等于留一份「照着做必然失败」的文档（selftest B30 钉着） |
+
+覆盖是幂等的（模板内容固定），而且**不参与漂移检测**：`init --check` 只比对依赖、marker
+区间、引导器残留、被删文件复活与锁 —— 换掉之后随你怎么改都不会报漂移。
+
 ## 初始化做了什么（五阶段）
 
 | 阶段 | 名称 | 输出 | 失败是否可继续 |
@@ -161,6 +173,12 @@ UI 组件库的样式必须在你的业务样式**之前**。这个顺序在所�
 TDesign 认 `html[theme-mode='dark']`。与 Color Mode 同选而不同步时，症状是「一半界面变深、
 按钮与表格仍是亮的」，且不报任何错 —— 向导对这两种组合各给一条 `warn` 规则，出路是用一个
 watcher 把 `useColorMode().value` 同步到组件库自己的属性上。
+
+**Element Plus 是例外**：它的暗色变量就在 `theme-chalk/dark/css-vars.css`（2.9 KB），
+选择器写的是 `html.dark`，而 Color Mode 挂的正是 `<html class="dark">` —— 所以只需要把这份
+CSS 引进来，不需要任何同步代码。候选已把两份样式都声明进 ui 槽（`dist/index.css` 在前、
+暗色变量在后）。为什么不能只声明前者：`dist/index.css` 里 `html.dark` 出现 **0 次**，
+漏了它就是「背景变深、组件全亮」，而构建与运行都不会报错。B32 钉着这条（含变异对照）。
 
 ## 安全：引导器是「能删文件能装依赖」的本地服务
 
@@ -410,6 +428,20 @@ node scripts/run-gates.mjs
   `stylelint.config.mjs` 的 `ignoreFiles` 管 `lint:style` —— html 报告自带一份 `base.css`，
   不排除实测 **213 个报错、退出码 2**；`.prettierignore` 管 `format:check`。
   B29 钉着这条（含三处变异）：往产物里加一个新的生成目录时，先问这三份清单是否都覆盖到。
+- **覆盖率报表只统计代码**：v8 只统计「被转换过」的文件，而样式与语言包会被组件 import 进来，
+  于是 `base.css` / `tokens.less` / `en.json` 这类文件各以 0% 单独占一行，把报表读成「一堆没测到的
+  样式」。`vitest.config.ts` 的 `coverage.exclude` 现在排掉 `app/assets/**`、`i18n/**`、`public/**`
+  与 `**/*.d.ts`（只在 `--coverage` 时生效，没装 `@vitest/coverage-v8` 也不影响 `pnpm test`，实测正反两态）。
+  要把 `server/` 纳入统计就加 `coverage.include`。B32 钉着这份清单（含变异）。
+- **清空目录会一路往上走到「因此变空」的父目录**：删掉 `app/components/wizard/` 之后
+  `app/components/` 也空了 —— 候选集原来只有「PRUNE_DIRS ∪ 被删文件所在目录」，父目录不在其中，
+  于是产物里留着 `app/components`、`app/utils`、`server/utils` 三个空壳（它们只被引导器占用过）。
+  现在删完一层会再看一层父目录，判据不变：**读起来为空才删**。两条边界锁死风险 ——
+  向上走只到嵌套路径（`app` / `server` 这类顶层骨架除非显式列进 `PRUNE_DIRS`，否则不动），
+  且保留目录（`KEEP_DIRS`）一律不碰。B31 有正向、变异（父目录里有用户文件）与真引擎三重断言。
+- **产物 README 是覆盖区的第三项**：仓库根 README 描述的是「自举模板怎么用」，产物里那套流程
+  已经不存在。覆盖之后 `pnpm check` 不会因为「你改了 README」报漂移（漂移检测不看覆盖区），
+  想换成自己的说明直接整篇重写即可。
 
 ## License
 
