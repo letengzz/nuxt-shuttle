@@ -1,0 +1,45 @@
+# Prettier 的忽略清单 —— 由引擎按模板生成一次，之后随你改。
+#
+# 为什么必须有这个文件：
+# 产物里保留着引导器的引擎代码（`scripts/`、`shared/`），其中
+# `scripts/templates/generated/` 是**未渲染**的模板 —— 里面写着 `{{prettierSemi}}`、
+# `{{eslintPrettierImport}}` 这类占位符，对 Prettier 来说不是合法的 JSON / JS。
+# 一旦被扫到就是解析错误（退 2），整条 `pnpm format` 直接失败，
+# 连「哪些文件没格式化」都打印不出来。忽略之后格式化才跑得完。
+#
+# 同理，`nuxt.config.ts` 的 marker 区间由引擎按固定形态渲染：
+# printWidth 调小后 Prettier 会把 `css: [...]` 拆成多行，
+# 之后 `pnpm run check`（`init --check`）就报「区间内容与快照不一致」——
+# 那是格式化引起的假漂移，不是有人改坏了文件。
+
+# 依赖与构建产物
+node_modules
+.nuxt
+.output
+dist
+coverage
+
+# 机器生成的锁定文件与引擎快照
+pnpm-lock.yaml
+package-lock.json
+template.config.json
+
+# 保留下来的引擎与共享层（含未渲染模板，见开头）
+scripts/**
+shared/**
+
+# marker 区间归引擎，格式化会造成假漂移
+nuxt.config.ts
+
+# 样式归 Stylelint：缩进 / 引号 / 属性顺序都写在 stylelint.config.mjs 里，
+# 两个格式化器同时管一份 CSS 只会互相改回去。没勾 Stylelint 时这份 CSS 就谁都不管，
+# 想交给 Prettier 就删掉下面这行。
+app/assets/styles/**
+
+# 基线首页是给你整页重写的样板：Prettier 按字符数折行，中文长句会被拆开
+# 并在标点后补一个空格（「首页， 直接改」）。直接改写这一页更划算；
+# 想让它参与格式化，删掉下面这行即可。
+app/pages/index.vue
+
+# 产品文档：中文长句 + 宽表格，重新折行的 diff 远大于收益
+README.md

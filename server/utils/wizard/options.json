@@ -633,13 +633,14 @@
           "value": "prettier",
           "label": "Prettier",
           "desc": "格式化：缩进、引号、分号、行宽；规则在下方的 Prettier 卡里配置",
-          "note": "prettier + eslint-config-prettier + .prettierrc.json，附 format / format:check 脚本",
+          "note": "prettier + eslint-config-prettier + .prettierrc.json + .prettierignore，附 format / format:check 脚本",
           "devDeps": [
             "prettier",
             "eslint-config-prettier"
           ],
           "files": [
-            ".prettierrc.json"
+            ".prettierrc.json",
+            ".prettierignore"
           ]
         },
         {
