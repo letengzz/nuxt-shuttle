@@ -1658,7 +1658,7 @@ function simulateInstalled(dir) {
     eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromOtherGroups], '模块数组');
     // 依赖去重排序：pinia 与 @pinia/nuxt 都由 pinia 选项提供，不能重复
     eq(a.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 只出现一次');
-    assert(order.length === 9, 'modules 组应有 9 个候选');
+    assert(order.length === 10, 'modules 组应有 10 个候选');
   });
 
   g.check('B7 工程开关与代码检查工具决定生成的脚本', async () => {
@@ -3284,6 +3284,83 @@ function simulateInstalled(dir) {
       '变异：给 antd 补一条不存在的全量样式后应报一条',
     );
   });
+
+  g.check('B37 PWA 候选：manifest 与令牌同色，离线能力按渲染模式如实提示', async () => {
+    // 这一条盯两类事：
+    //   ① 候选里那几行 manifest 不是「顺手抄的」：name / lang 决定产物里 manifest.webmanifest
+    //      的内容（模块默认取 package.json 的 name，产物里那个值也是 nuxt-shuttle），
+    //      theme_color 则必须在 manifest 里写**字面量** —— manifest 吃不到 CSS 变量，
+    //      抄错就是「开屏色与站点主色对不上」，肉眼可见且没有任何门禁会报。
+    //   ② 离线能力与渲染模式强相关，且方向与直觉相反：SSR 反而最弱。2026-12-04 实测
+    //      @vite-pwa/nuxt 2.0.5 的 precache 清单 —— SSR 构建 12 条（js/css/json，HTML 0 条）、
+    //      混合构建 14 条（只有预渲染的 `/`）、SSG 构建含 `/`、`200`、`404`。
+    const pwa = BY_KEY.get('modules').options.find((o) => o.value === 'pwa');
+    assert(pwa, 'modules 组应有 pwa 候选');
+    eq(pwa.deps, ['@vite-pwa/nuxt'], 'pwa 的 deps');
+    eq(pwa.modules, ['@vite-pwa/nuxt'], 'pwa 的 modules（包名即模块名，没有单独的 nuxt 包装层）');
+    eq(pwa.files, [], 'pwa 不生成文件（图标故意不由模板生成）');
+    eq(pwa.css, [], 'pwa 不引样式（没有 css 槽可落）');
+    includes(pwa.config, 'pwa: {', 'config 的顶层键是 pwa');
+    includes(pwa.config, 'registerType: ', '要显式写 registerType（默认 prompt 会在新版本时弹出更新提示）');
+    includes(pwa.config, "name: '我的应用'", 'manifest 的 name 不能是模板名');
+    includes(pwa.config, "lang: 'zh-CN'", 'manifest 的 lang');
+
+    const tokens = readFileSync(
+      new URL('./templates/generated/app/assets/styles/tokens.css', import.meta.url),
+      'utf8',
+    );
+    const brand = tokens.match(/--brand-500:\s*(#[0-9a-fA-F]{6})/)?.[1];
+    assert(brand, 'tokens.css 应声明 --brand-500');
+    includes(pwa.config.toLowerCase(), `theme_color: '${brand.toLowerCase()}'`, 'manifest 的 theme_color 必须是 --brand-500 的字面值');
+
+    const plan = ctxOf({ modules: ['pwa'], lintTools: [] }).plan;
+    eq(plan.modules, ['@vite-pwa/nuxt'], '选中后模块进入 modules 数组');
+    assert(plan.deps.includes('@vite-pwa/nuxt'), '选中后包进入依赖清单');
+
+    const hitIds = (options, raw) => validateSelection(options, normalizeSelection(options, raw), { allowExperimental: false })
+      .map((item) => item.rule);
+    const rule = OPTIONS.rules.find((r) => r.id === 'pwa-x-server-render');
+    assert(rule, '应有 pwa-x-server-render 规则');
+    // 级别必须是 warn：SSR/混合下「可安装 + 静态资源秒开」仍然成立，只是离线导航不行；
+    // 写成 block 会把 PWA 从最常用的两种模式里直接摘掉，等于劝人别要这个功能。
+    eq(rule.level, 'warn', 'pwa-x-server-render 的级别');
+    eq([...(rule.when.render ?? [])].sort().join(','), 'hybrid,ssr', '规则只看这两种模式（SSG 下 HTML 会进预缓存）');
+    includes(rule.message, '出路：', '提示里要给出可操作的出路');
+    includes(rule.message, 'navigateFallback', '出路要落到具体的配置项上');
+    includes(rule.message, 'precache', '提示要点名「清单里没有 HTML」这个真因');
+
+    assert(hitIds(OPTIONS, { modules: ['pwa'], render: 'ssr' }).includes('pwa-x-server-render'), 'SSR 下必须提示离线打开会失败');
+    assert(hitIds(OPTIONS, { modules: ['pwa'], render: 'hybrid' }).includes('pwa-x-server-render'), '混合模式只覆盖预渲染路由，同样要提示');
+    eq(
+      hitIds(OPTIONS, { modules: ['pwa'], render: 'ssg' }).filter((id) => id === 'pwa-x-server-render'),
+      [],
+      'SSG 下不该提示（实测 `/`、`200`、`404` 都进了清单）',
+    );
+
+    // 变异对照：把 when.render 改成只认 ssg，SSR 就必须失配 —— 证明上面那条真的在看选择。
+    const mutated = {
+      ...OPTIONS,
+      rules: OPTIONS.rules.map((r) => (r.id === 'pwa-x-server-render' ? { ...r, when: { ...r.when, render: 'ssg' } } : r)),
+    };
+    eq(
+      hitIds(mutated, { modules: ['pwa'], render: 'ssr' }).filter((id) => id === 'pwa-x-server-render'),
+      [],
+      '变异：规则不再匹配 ssr 时应失配',
+    );
+
+    // 走一遍真引擎：模块包写在 deps 里但没进 modules 区间，产物就是「装了没启用」，
+    // 症状是构建完没有 sw.js，且不报任何错。
+    const dir = freshRepo('b37');
+    const { code, out } = await initRepo(dir, { ui: 'none', modules: ['pwa'], lintTools: [], engineering: [], render: 'ssg' });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const productConfig = readText(dir, 'nuxt.config.ts');
+    includes(productConfig, "'@vite-pwa/nuxt'", '产物 nuxt.config.ts 的 modules 里要有 @vite-pwa/nuxt');
+    const moduleOptions = productConfig.match(
+      /\/\/ >>> TEMPLATE:MODULE_OPTIONS\n([\s\S]*?)\n\s*\/\/ <<< TEMPLATE:MODULE_OPTIONS/,
+    )?.[1] ?? '';
+    includes(moduleOptions, 'pwa: {', '产物 MODULE_OPTIONS 里要落盘 pwa 段');
+    includes(moduleOptions, "theme_color: '#", 'manifest 的 theme_color 要落盘');
+  });
 }
 
 /* ================================================================== *
@@ -4103,7 +4180,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 24, '规则总数');
+    eq(OPTIONS.rules.length, 25, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));
