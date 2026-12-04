@@ -1541,6 +1541,33 @@ async function runInit(root, args, out) {
     out.emit({ type: 'stage', index, total: STAGE_NAMES.length, name: STAGE_NAMES[index], key });
   };
 
+  // 产物仓库里再敲一次 `pnpm init` 是没有意义、且原先会报错的：引导器的输入
+  // （candidate 清单 options.json）已随初始化自删，只剩 template.config.json 快照。
+  // 原先这里会一路走到 loadOptions，抛出「找不到候选清单」，以 1 退出 —— 用户看到的
+  // 却是「我刚初始化完的仓库报错了」，而错误文本在讲一个他没听说过的文件。
+  // 这里把它判成一个明确的「已初始化」状态：不写、不删、不装，也不假装跑完五个阶段
+  // （那会去删已经不存在的文件）。
+  //   · 判据用 options.json 而不是 .wizard-selection.json：后者被 .gitignore 忽略、
+  //     接口写完就一直躺在仓库里，用它会漏判；
+  //   · --selection / --template-config 仍然可以显式重放；
+  //   · --check / --rollback 在 runCli 里已经分流，不受影响。
+  if (!args.selection && !args.templateConfig) {
+    const hasSnapshot = existsSync(resolve(root, CONFIG_FILE));
+    const hasOptions = existsSync(resolve(root, OPTIONS_FILE));
+    if (hasSnapshot && !hasOptions) {
+      out.emit({
+        type: 'note',
+        message: `本仓库已经初始化过：有 ${CONFIG_FILE} 快照，但没有 ${OPTIONS_FILE}（候选清单随引导器一起被删了）。本次不做任何改动。`,
+      });
+      out.emit({
+        type: 'note',
+        message: '要核对产物用 `node scripts/init.mjs --check`；要从快照重放用 `--template-config template.config.json`；要回滚用 `--rollback`。',
+      });
+      out.emit({ type: 'exit', code: 0 });
+      return 0;
+    }
+  }
+
   stage(0, 'plan');
   const ctx = resolvePlan(root, args);
   const plan = ctx.plan;

@@ -170,9 +170,10 @@ UI 组件库的样式必须在你的业务样式**之前**。这个顺序在所�
 这种只在个别人机器上复现的问题。selftest B17 在逐条比对，改配色时两处一起改。
 
 第三方组件库通常有自己的暗色开关，而且都不认 `.dark` 类：Arco 认 `body[arco-theme='dark']`，
-TDesign 认 `html[theme-mode='dark']`。与 Color Mode 同选而不同步时，症状是「一半界面变深、
-按钮与表格仍是亮的」，且不报任何错 —— 向导对这两种组合各给一条 `warn` 规则，出路是用一个
-watcher 把 `useColorMode().value` 同步到组件库自己的属性上。
+TDesign 认 `html[theme-mode='dark']`，Vant 认 `<van-config-provider theme="dark">` 挂在自己那层元素上的
+`.van-theme-dark`。与 Color Mode 同选而不同步时，症状是「一半界面变深、按钮与表格仍是亮的」，
+且不报任何错 —— 向导对这三种组合各给一条 `warn` 规则，出路是把 `useColorMode().value` 同步到
+组件库自己的开关上（Vant 就是 `:theme="colorMode.value === 'dark' ? 'dark' : 'light'"`）。
 
 **Element Plus 是例外**：它的暗色变量就在 `theme-chalk/dark/css-vars.css`（2.9 KB），
 选择器写的是 `html.dark`，而 Color Mode 挂的正是 `<html class="dark">` —— 所以只需要把这份
@@ -225,7 +226,7 @@ node scripts/verify.mjs --skip-handwritten                # 你自己改过 nuxt
 node scripts/verify.mjs --typecheck-timeout 600           # 冷缓存机器上放宽第 12 项（默认 300 秒，范围 30～3600）
 node scripts/selftest.mjs                                # 引擎自测（含变异测试）
 node scripts/selftest.mjs --clean-sandbox                # 顺手回收旧的沙箱目录（默认永不删除，见下）
-node scripts/matrix.mjs --dry-run-all                    # 272 种有效组合全矩阵（名义 336，阻断 64）
+node scripts/matrix.mjs --dry-run-all                    # 320 种有效组合全矩阵（名义 384，阻断 64）
 node scripts/run-gates.mjs --list                        # 打印门禁清单
 ```
 
@@ -282,11 +283,11 @@ node scripts/run-gates.mjs
 
 ## 组合数与规则
 
-三维（UI 7 × 预处理器 4 × 原子化 3）+ 渲染模式 4，名义 336 种；剔除被 `block` 规则
-禁掉的 64 种（Nuxt UI + UnoCSS 16 种、Vuetify 实验性 48 种），**有效组合 272 种**，
+三维（UI 8 × 预处理器 4 × 原子化 3）+ 渲染模式 4，名义 384 种；剔除被 `block` 规则
+禁掉的 64 种（Nuxt UI + UnoCSS 16 种、Vuetify 实验性 48 种），**有效组合 320 种**，
 由 `scripts/matrix.mjs` 全矩阵扫描（数字由脚本实时统计，不写死）。
 
-这 272 只统计**单选组**（UI / 预处理器 / 原子化 / 渲染）。多选组（Nuxt 模块、工程开关、
+这 320 只统计**单选组**（UI / 预处理器 / 原子化 / 渲染）。多选组（Nuxt 模块、工程开关、
 代码检查工具）不参与矩阵枚举 —— 它们的组合由 B 组的分组断言覆盖，所以往多选组加候选
 不会改变这个数字，但必须同步 B 组里对应的计数断言。
 
@@ -383,6 +384,20 @@ node scripts/run-gates.mjs
   （19 KB，只有 `--td-*` 变量与滚动条基类）——换成后者是「组件全裸但不报任何错」。
   构建日志里那句 `[vite:css][postcss] Invalid CSS calculation type` 来自它自身 CSS 的
   `calc(336px - var(--td-comp-margin-l) * 2 - 0)`，不影响产物。
+- **Vant 的样式只能走全量入口**：`@vant/nuxt` 默认 `importStyle: true`，靠 unplugin 在产物里匹配
+  `_resolveComponent("van-button")` 的文本、再补一条 `vant/es/button/style/index.mjs` 的副作用导入。
+  实测（Nuxt 4.7 + `@vant/nuxt` 1.0.7）生产构建里一次都没命中：`<van-button>` 照常渲染出
+  `class="van-button van-button--primary"`，而 `.output/public` 下连一条 `.van-button` 规则都没有 ——
+  按钮全裸，构建与契约校验都不报错。所以候选把 `importStyle` 关掉，改由 css 槽引 `vant/lib/index.css`
+  （196 KB 全量入口，含全部组件样式），dev 与 build 走同一条路。B33 钉着「关 + 引」这对组合。
+  另外 Vant 是移动端组件库（H5 页面、小程序同构场景），桌面中后台仍应选 Element Plus / Ant Design Vue /
+  Arco / TDesign —— 这一项在向导里就是为「另一类页面」准备的。
+- **UnoCSS 的 `uno.css` 只从 css 槽引入一次**：`@unocss/nuxt` 默认 `autoImport: true`，会额外挂一个
+  只做 `import 'uno.css'` 的插件；而候选的 css 槽本来就把 `virtual:uno.css` 排在第 0 位（原子化 base
+  必须最先加载）。两处引入同一份虚拟样式，构建日志每次都有
+  `"uno.css" is being imported multiple times in different files` —— 不致错，但会让「日志干净」这条
+  基线失效。候选在 `MODULE_OPTIONS` 里写了 `unocss: { autoImport: false }`，顺序与去重只留 css 槽
+  这一个来源（`SLOT_ORDER`）。B34 钉着。
 - **`dark:` 工具类不会跟着 Color Mode 的开关走**：Tailwind 4 的 `dark:` 变体默认编译成
   `@media (prefers-color-scheme: dark)`（实测产物 CSS 里 `.dark\:bg-slate-900` 就包在这条媒体查询里），
   而 Color Mode 切换的是 `<html>` 上的 `.dark` / `.light` 类 —— 于是「点一下切到深色」只改了 tokens 的
@@ -442,6 +457,12 @@ node scripts/run-gates.mjs
 - **产物 README 是覆盖区的第三项**：仓库根 README 描述的是「自举模板怎么用」，产物里那套流程
   已经不存在。覆盖之后 `pnpm check` 不会因为「你改了 README」报漂移（漂移检测不看覆盖区），
   想换成自己的说明直接整篇重写即可。
+- **产物里再敲一次 `pnpm init` 会明确跳过**：`package.json` 的 `init` 脚本在初始化后仍然保留，
+  但引导器的输入（`server/utils/wizard/options.json`）已随白名单删除。判据是「有
+  `template.config.json` 快照、没有候选清单」→ 打印一句「本仓库已经初始化过」并退出 0，
+  不写、不删、不装。原先这里会一路走到读候选清单、抛 `ENOENT` 退 1 —— 一个刚初始化好的仓库
+  报错，而错误文本在讲用户没听说过的文件。要核对产物用 `--check`，要重放用 `--template-config`。
+  A30 钉着（含「没有快照时必须回到报错」的变异）。
 
 ## License
 

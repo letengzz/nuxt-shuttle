@@ -165,6 +165,29 @@
           "css": [],
           "experimental": true,
           "experimentalReason": "vuetify-nuxt-module 的 npm latest 仍停在 0.19.x，1.0.0-rc 线在 minor 之间可能带破坏性变更；而模板承诺的是「可复现的产物」。需要它请用 CLI 的 --force-experimental 显式打开。"
+        },
+        {
+          "value": "vant",
+          "label": "Vant",
+          "desc": "移动端 H5 组件库（有赞），官方 Nuxt 模块按需注册组件",
+          "note": "vant + @vant/nuxt + vant/lib/index.css（官方模块，样式取全量入口而不是按需注入）",
+          "deps": [
+            "vant"
+          ],
+          "devDeps": [
+            "@vant/nuxt"
+          ],
+          "modules": [
+            "@vant/nuxt"
+          ],
+          "files": [],
+          "css": [
+            {
+              "path": "vant/lib/index.css",
+              "slot": "ui"
+            }
+          ],
+          "config": "vant: {\n  // 官方模块默认按需注入样式（importStyle: true）：它在生产构建里依赖\n  // `_resolveComponent(\"van-button\")` 的文本命中，实测 Nuxt 4.7 + @vant/nuxt 1.0.7\n  // 一次都没命中 —— 组件照常渲染出 class，产物里却没有一条 .van-* 规则（按钮全裸，且不报错）。\n  // 关掉按需注入，改由 css 槽引入 vant/lib/index.css（196 KB 全量入口），dev 与 build 行为一致。\n  importStyle: false,\n},"
         }
       ]
     },
@@ -308,7 +331,8 @@
               "path": "virtual:uno.css",
               "slot": "base"
             }
-          ]
+          ],
+          "config": "unocss: {\n  // 模块默认会挂一个只做 `import 'uno.css'` 的插件（autoImport: true），\n  // 而候选的 css 槽本来就把 `virtual:uno.css` 排在了第 0 位 —— 同一份虚拟样式被两处引入，\n  // 每次构建都打印 `\"uno.css\" is being imported multiple times in different files`。\n  // 关掉自动注入：顺序与去重只留 css 槽这一个来源（SLOT_ORDER）。\n  autoImport: false,\n},"
         },
         {
           "value": "tailwind",
@@ -1181,6 +1205,17 @@
         ]
       },
       "message": "混合渲染的基线 routeRules 是「首页预渲染 + `/admin/**` 关掉 SSR」，而 SEO 模块（nuxt-seo-utils）每次启动都会检查一遍 app.head 与 routeRules，并对「可索引页关闭了 SSR」给出警告：`SSR is disabled for indexable pages matching /admin/**` —— 在它的默认假设里，没被标记为私有的路由都可能被爬虫抓到，而爬虫拿到的只是一个空壳。出路：后台确实不需要被索引，就把那条规则写成 `'/admin/**': { ssr: false, robots: false }`（SEO 模块已自带 @nuxtjs/robots，`robots: false` 会输出 noindex，实测警告随之消失）；后台只是暂时没写好、将来要公开，就把 `ssr` 改回 true，走普通 SSR。不改的后果是每次 `pnpm dev` / `pnpm build` 都打印一段警告，而「/admin 到底该不该被索引」这个决定被留在了默认值里。"
+    },
+    {
+      "id": "vant-x-color-mode",
+      "level": "warn",
+      "when": {
+        "ui": "vant",
+        "modules": [
+          "color-mode"
+        ]
+      },
+      "message": "Vant 的暗色由 <van-config-provider theme=\"dark\"> 驱动：它只在**自己那层元素**上挂 `.van-theme-dark`，靠主题变量覆盖组件颜色（全量 CSS 里唯一的暗色入口就是它）；而 Color Mode 切换的是 <html> 上的 `.dark` 类 —— 本模板的 tokens.*、dark.css 以及 Arco / TDesign 那几套都吃这个类。两者没有任何自动联动：同选后点「深色」，页面底色与文字变深，Vant 组件仍是浅色那套，而且不报任何错。出路：在 app.vue 里用 `<van-config-provider :theme=\"colorMode.value === 'dark' ? 'dark' : 'light'\">` 包住页面内容（`useColorMode()` 来自 @nuxtjs/color-mode），或者不用 ConfigProvider，改为在 dark.css 里覆盖 `--van-*` 变量。不改的后果是「暗色只做了一半」，而这种半成品在明亮环境里看不出来。"
     }
   ]
 }

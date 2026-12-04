@@ -16,9 +16,13 @@ export default defineConfig({
   presets: [presetWind4()],
 
   // 常用组合写在这里，比在模板里重复十几个类名好维护。
+  //
+  // 键名不要加引号：Prettier 的默认 `quoteProps: "as-needed"` 会把 `'btn':` 改回 `btn:`，
+  // 于是「刚初始化的产物第一次 `pnpm format:check` 就红」。实测（Prettier 3）只动了这两行，
+  // 也就是说这纯粹是书写形式问题，不是风格偏好 —— 模板自己先写成格式化后的样子。
   shortcuts: {
-    'btn': 'inline-flex items-center gap-2 px-4 py-2 rounded border border-gray-200',
-    'card': 'p-4 rounded-lg border border-gray-200 bg-white',
+    btn: 'inline-flex items-center gap-2 px-4 py-2 rounded border border-gray-200',
+    card: 'p-4 rounded-lg border border-gray-200 bg-white',
   },
 
   theme: {

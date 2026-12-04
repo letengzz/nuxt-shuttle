@@ -1431,6 +1431,37 @@ function simulateInstalled(dir) {
     }
     assert(!alive, `孙进程 ${pid} 仍在运行：超时只杀了直接子进程`);
   });
+
+  g.check('A30 产物里再跑 init：明确说「已初始化」并跳过，而不是 ENOENT 报错', async () => {
+    // 产物仓库保留了 scripts/init.mjs 与 package.json 的 `init` 脚本，用户手一滑就会再跑一次。
+    // 此时 options.json 与 .wizard-selection.json 都已被删，只剩 template.config.json 快照；
+    // 旧行为是「找不到 .wizard-selection.json」+ 退出码 1 —— 一个刚初始化好的仓库报错，
+    // 而错误文本指向的是一个用户从未听说过的文件。
+    const dir = freshRepo('a30');
+    const first = await initRepo(dir, { ui: 'element-plus', lintTools: [], engineering: [] });
+    eq(first.code, 0, `首次初始化退出码（${first.out.text('error')}）`);
+    assert(!exists(dir, 'server/utils/wizard/options.json'), '产物里不该再有候选清单');
+    assert(exists(dir, 'template.config.json'), '产物里必须留着快照');
+
+    const again = capturingEmitter();
+    eq(await engineCli(['--root', dir, '--fast'], { out: again }), 0, '第二次 init 应视为「已初始化」并退出 0');
+    includes(again.text('note'), '已经初始化过', '要明说「已初始化」，而不是静默退出');
+    includes(again.text('note'), '--check', '要给出核对产物的正确命令');
+    // 跳过必须是「真的没动」：比内容而不是时间戳。
+    const snapshotBefore = readText(dir, 'template.config.json');
+    const pkgBefore = readText(dir, 'package.json');
+    await engineCli(['--root', dir, '--fast'], { out: capturingEmitter() });
+    eq(readText(dir, 'template.config.json'), snapshotBefore, '跳过时不许重写快照');
+    eq(readText(dir, 'package.json'), pkgBefore, '跳过时不许改 package.json');
+
+    // 变异：没有快照（例如用户手删了 template.config.json）→ 不能再当「已初始化」，
+    // 必须回到报错，否则用户会以为仓库一切正常。
+    const bare = freshRepo('a30-bare');
+    const broken = capturingEmitter();
+    const bareCode = await engineCli(['--root', bare, '--fast'], { out: broken });
+    eq(bareCode, 1, '既没有快照也没有选择文件时必须报错');
+    includes(broken.text('error'), '.wizard-selection.json', '错误要指出缺的是哪个输入');
+  });
 }
 
 /* ================================================================== *
@@ -3010,6 +3041,116 @@ function simulateInstalled(dir) {
     eq(code, 0, '初始化退出码');
     eq(auditCoverage(readText(dir, 'vitest.config.ts')), [], '产物 vitest.config.ts 应带排除清单');
   });
+
+  g.check('B33 Vant 候选：样式只能走全量入口，暗色不与 Color Mode 联动', async () => {
+    // 官方模块（@vant/nuxt）声称「按需导入组件与样式」，但实测（Nuxt 4.7 + 模块 1.0.7）
+    // 生产构建里那次 style 注入一次都没命中：`<van-button>` 照常渲染出 class，
+    // 而 .output/public 下连一条 `.van-button` 规则都没有 —— 按钮全裸，构建与运行都不报错。
+    // 所以候选自己关掉 importStyle，改由 css 槽引 196 KB 的全量入口；这条断言盯的就是「关 + 引」这对组合。
+    const vant = BY_KEY.get('ui').options.find((o) => o.value === 'vant');
+    assert(vant, 'ui 组应有 vant 候选');
+    eq(vant.deps, ['vant'], 'vant 的运行期依赖');
+    eq(vant.devDeps, ['@vant/nuxt'], '官方模块要单独装（不会随 vant 自动带进来）');
+    eq(vant.modules, ['@vant/nuxt'], '模块要注册进 nuxt.config 的 modules');
+    eq(vant.files, [], 'Vant 走官方模块，不需要插件文件');
+    eq(vant.css.map((c) => c.path), ['vant/lib/index.css'], '样式入口必须取 lib 下的全量文件');
+    eq(vant.css.map((c) => c.slot), ['ui'], '样式落 ui 槽（base.css 之后、业务样式之前）');
+
+    const audit = (cand) => {
+      const gaps = [];
+      const paths = (cand.css ?? []).map((c) => c.path);
+      if (!paths.includes('vant/lib/index.css')) gaps.push('缺全量样式入口');
+      if (!String(cand.config ?? '').includes('importStyle: false')) gaps.push('没关掉按需样式注入');
+      return gaps;
+    };
+    eq(audit(vant), [], '候选应同时「关按需注入」与「引全量样式」');
+    // 变异：只留一句说明、把两条实证之一抽掉 → 审计必须报红
+    eq(audit({ ...vant, css: [] }), ['缺全量样式入口'], '变异：去掉 css 声明必须报红');
+    eq(audit({ ...vant, config: '' }), ['没关掉按需样式注入'], '变异：恢复按需注入必须报红');
+
+    const entries = ctxOf({ ui: 'vant', preprocessor: 'sass' }).plan.cssEntries;
+    eq(entries[entries.length - 1], 'vant/lib/index.css', '组件库样式应排在最后');
+    assert(
+      entries.indexOf('~/assets/styles/base.css') < entries.indexOf('vant/lib/index.css'),
+      `base.css 必须排在组件库样式之前，实际 ${JSON.stringify(entries)}`,
+    );
+
+    // 暗色：Vant 只认 ConfigProvider 挂在自己那层元素上的 `.van-theme-dark`，
+    // Color Mode 挂的是 <html> 上的 `.dark` —— 两者不联动，且不会报任何错。
+    const hitIds = (options, raw) =>
+      validateSelection(options, normalizeSelection(options, raw), { allowExperimental: false })
+        .map((item) => item.rule);
+    eq(hitIds(OPTIONS, { ui: 'vant' }).filter((id) => id.startsWith('vant-')), [], '只选组件库时不该有暗色提示');
+    assert(
+      hitIds(OPTIONS, { ui: 'vant', modules: ['color-mode'] }).includes('vant-x-color-mode'),
+      '与 Color Mode 同选时必须提示「暗色不会联动」',
+    );
+    const rule = OPTIONS.rules.find((r) => r.id === 'vant-x-color-mode');
+    eq(rule.level, 'warn', 'vant-x-color-mode 的级别（能跑，只是不同步，不能 block）');
+    includes(rule.message, 'van-config-provider', '提示要给出真正的暗色开关，而不是只说「不联动」');
+    includes(rule.message, 'van-theme-dark', '提示要点名 Vant 自己的类名');
+    includes(rule.message, '出路：', '提示里要给出可操作的出路');
+    // 变异：把 when.ui 换成 tdesign，vant 就不该再命中 —— 证明这条在看选择本身
+    const mutated = {
+      ...OPTIONS,
+      rules: OPTIONS.rules.map((r) => (r.id === 'vant-x-color-mode' ? { ...r, when: { ...r.when, ui: 'tdesign' } } : r)),
+    };
+    eq(
+      hitIds(mutated, { ui: 'vant', modules: ['color-mode'] }).filter((id) => id === 'vant-x-color-mode'),
+      [],
+      '变异：规则的 ui 不再匹配 vant 时应失配',
+    );
+
+    // 真引擎：模块要进 modules 数组、config 段要进 MODULE_OPTIONS、css 要进 TEMPLATE:CSS 区间。
+    const dir = freshRepo('b33');
+    const { code, out } = await initRepo(dir, { ui: 'vant', modules: ['color-mode'], lintTools: [], engineering: [] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const config = readText(dir, 'nuxt.config.ts');
+    includes(config, "'@vant/nuxt'", 'modules 数组里要有 @vant/nuxt');
+    includes(config, 'importStyle: false', 'MODULE_OPTIONS 里要关掉按需样式注入');
+    includes(config, 'vant/lib/index.css', 'css 区间里要有全量样式入口');
+  });
+
+  g.check('B34 UnoCSS：uno.css 只从 css 槽引入一次，模板与产物都要「格式化干净」', async () => {
+    // @unocss/nuxt 默认 autoImport: true，会额外挂一个只做 `import 'uno.css'` 的插件；
+    // 而候选的 css 槽本来就把 `virtual:uno.css` 排在第 0 位（原子化 base 必须最先加载）。
+    // 两处引入同一份虚拟样式，产物构建每次都打印：
+    //   [unocss] "uno.css" is being imported multiple times in different files,
+    //   using the first occurrence: ".../__uno.css"
+    // 警告本身不致错，但它让「构建日志干净」这条基线失效（真的警告会被淹掉）。
+    const unocss = BY_KEY.get('atomic').options.find((o) => o.value === 'unocss');
+    assert(unocss, 'atomic 组应有 unocss 候选');
+    const audit = (cand) => {
+      const gaps = [];
+      const paths = (cand.css ?? []).map((c) => c.path);
+      if (!paths.includes('virtual:uno.css')) gaps.push('缺虚拟样式入口');
+      if (!String(cand.config ?? '').includes('autoImport: false')) gaps.push('没关掉模块的自动注入');
+      return gaps;
+    };
+    eq(audit(unocss), [], '候选应自己声明 uno.css，并关掉模块的自动注入');
+    eq(audit({ ...unocss, config: '' }), ['没关掉模块的自动注入'], '变异：恢复自动注入必须报红');
+    eq(audit({ ...unocss, css: [] }), ['缺虚拟样式入口'], '变异：去掉 css 声明必须报红');
+
+    // 顺序：原子化 base 必须是第一个样式入口（tokens 之前）
+    const entries = ctxOf({ atomic: 'unocss', preprocessor: 'sass' }).plan.cssEntries;
+    eq(entries[0], 'virtual:uno.css', `原子化 base 应排第一，实际 ${JSON.stringify(entries)}`);
+
+    // 模板自己要先「格式化干净」：Prettier 3 的默认 `quoteProps: "as-needed"` 会把
+    // shortcuts 里的 `'btn':` 改回 `btn:` —— 于是刚初始化的产物第一次 `pnpm format:check`
+    // 就红（实测只动这两行，纯书写形式问题）。断言盯的是「模板已写成格式化后的样子」。
+    const quotedKeys = (text) => [...text.matchAll(/^\s*'([A-Za-z_$][\w$]*)':/gm)].map((m) => m[1]);
+    const unoTemplate = readText(TEMPLATE_ROOT, 'scripts/templates/generated/uno.config.ts');
+    eq(quotedKeys(unoTemplate), [], 'uno.config.ts 模板的对象键不要加引号（Prettier 会去掉）');
+    eq(quotedKeys(unoTemplate.replace("    btn: 'inline-flex", "    'btn': 'inline-flex")), ['btn'], '变异：加回引号后判据必须报红');
+
+    const dir = freshRepo('b34');
+    const { code, out } = await initRepo(dir, { atomic: 'unocss', lintTools: [], engineering: [] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const config = readText(dir, 'nuxt.config.ts');
+    includes(config, 'autoImport: false', 'MODULE_OPTIONS 里要关掉 uno.css 的自动注入');
+    includes(config, 'virtual:uno.css', 'css 区间里要留着虚拟样式入口');
+    eq(quotedKeys(readText(dir, 'uno.config.ts')), [], '产物里的 uno.config.ts 也要是格式化后的写法');
+  });
 }
 
 /* ================================================================== *
@@ -3829,7 +3970,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 21, '规则总数');
+    eq(OPTIONS.rules.length, 22, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));
@@ -3900,8 +4041,8 @@ function simulateInstalled(dir) {
       .map((key) => BY_KEY.get(key).options.length)
       .reduce((a, b) => a * b, 1);
     eq(combos.length, expected, '组合数');
-    eq(combos.length, 336, '名义组合数（与文档一致）');
-    eq(new Set(combos.map((c) => describeSelection(OPTIONS, normalizeSelection(OPTIONS, c)))).size, 336, '组合应当互不相同');
+    eq(combos.length, 384, '名义组合数（与文档一致）');
+    eq(new Set(combos.map((c) => describeSelection(OPTIONS, normalizeSelection(OPTIONS, c)))).size, 384, '组合应当互不相同');
 
     // 门禁清单里写的组合数也是「文档事实」：ui 组加一个候选后，gates.json 的 why 还写着
     // 「240 个组合」——它不是错别字，而是一条本该帮后来者判断「矩阵扫得全不全」的说明
@@ -3913,10 +4054,10 @@ function simulateInstalled(dir) {
     eq(Number(mentioned[1]), combos.length, 'gates.json 里写的组合数');
   });
 
-  g.check('G2 全矩阵扫描：272 有效 / 64 阻断 / 0 失败', async () => {
+  g.check('G2 全矩阵扫描：320 有效 / 64 阻断 / 0 失败', async () => {
     const result = scanMatrix(SHARED_REPO, {});
-    eq(result.nominal, 336, '名义组合数');
-    eq(result.valid, 272, '有效组合数');
+    eq(result.nominal, 384, '名义组合数');
+    eq(result.valid, 320, '有效组合数');
     eq(result.blocked, 64, '阻断组合数');
     eq(result.experimental, 48, '其中实验性阻断数');
     eq(result.failures.length, 0, `失败组合：${JSON.stringify(result.failures.slice(0, 3))}`);
@@ -3925,7 +4066,7 @@ function simulateInstalled(dir) {
 
   g.check('G3 解除实验性后有效集扩大（Vuetify 48 种回到可选）', async () => {
     const result = scanMatrix(SHARED_REPO, { allowExperimental: true });
-    eq(result.valid, 320, '允许实验性时的有效组合数');
+    eq(result.valid, 368, '允许实验性时的有效组合数');
     eq(result.blocked, 16, '允许实验性时的阻断组合数');
     eq(result.failures.length, 0, '失败组合');
   });
