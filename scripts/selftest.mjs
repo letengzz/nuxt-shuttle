@@ -3191,6 +3191,99 @@ function simulateInstalled(dir) {
       '产物首页要带着自己的标题',
     );
   });
+
+  g.check('B36 覆盖不到的东西必须由 warn 规则说出来：Stylus 的 Stylelint、antd 的 CSS-in-JS', async () => {
+    // 这一条盯的是「静默的假覆盖」（2026-12-04 第 26 轮实测）：
+    //
+    // ① Stylus：Stylelint 没有 Stylus 解析器（把 tokens.styl 直接喂给它 → CssSyntaxError:
+    //    Missed semicolon），所以 stylus 产物的 `lint:style` 只能是 `**/*.css`，
+    //    而真正的样式源文件一条都没进检查范围 —— 命令是绿的，覆盖是零。
+    // ② ant-design-vue 4 的组件样式是 CSS-in-JS：SSG 预渲染出的 HTML 里 `<style>`
+    //    标签 0 个、`.ant-btn-primary{` 也不在 `_nuxt/*.css` 里，首屏必然无样式直到
+    //    hydration。候选声明的 dist/reset.css 只是重置层。
+    //
+    // 两件事都不该只靠 README 的脚注兜着：用户在选项卡片上就得看到，所以各配一条 warn。
+    // 判据写成「审计函数 + 变异输入」，这样每条规则被删、被降级、glob 被加宽都能红。
+    const styleFileOf = (pre) =>
+      ctxOf({ engineering: [], lintTools: ['stylelint'], preprocessor: pre }).plan.generatedFiles.find(
+        (f) => /^app\/assets\/styles\/tokens\./.test(f),
+      );
+    const globOf = (pre) => {
+      const scripts = ctxOf({ engineering: [], lintTools: ['stylelint'], preprocessor: pre }).sections['package.json'].SCRIPTS;
+      return scripts.match(/stylelint \\"(.+?)\\"/)?.[1] ?? '';
+    };
+    const extsOf = (glob) =>
+      (glob.match(/\{([^}]+)\}/)?.[1] ?? glob.split('.').pop())
+        .split(',')
+        .map((item) => item.trim().replace(/^\./, ''));
+
+    /** @returns {string[]} 问题清单；空数组 = 覆盖边界被如实说明了 */
+    const audit = ({ rules, globFor, antdCss }) => {
+      const problems = [];
+      // 能覆盖的三个预处理器：glob 必须含真实产物的扩展名（B23 钉了 sass/less，这里补纯 CSS）
+      for (const pre of ['none', 'sass', 'less']) {
+        const file = styleFileOf(pre);
+        if (!file) {
+          problems.push(`${pre}：plan 里没有 tokens.* 样式文件`);
+          continue;
+        }
+        const ext = file.split('.').pop();
+        if (!extsOf(globFor(pre)).includes(ext)) problems.push(`${pre}：glob ${globFor(pre)} 覆盖不到 ${file}`);
+      }
+      // 覆盖不到的那个：glob 必须**不含** styl —— 含了就是「每次 lint:style 都退 1」，比不查更糟
+      if (extsOf(globFor('stylus')).includes('styl')) problems.push('stylus：glob 不该包含 styl（Stylelint 解析不了）');
+
+      const stylRule = rules.find((rule) => rule.id === 'stylelint-x-stylus');
+      if (!stylRule) problems.push('缺 stylelint-x-stylus 规则：命令是绿的，覆盖是零');
+      else {
+        if (stylRule.level !== 'warn') problems.push('stylelint-x-stylus 的级别必须是 warn（跑得动，只是覆盖不到）');
+        if (JSON.stringify(stylRule.when) !== JSON.stringify({ preprocessor: 'stylus', lintTools: ['stylelint'] })) {
+          problems.push('stylelint-x-stylus 的 when 没有精确对准「Stylus + Stylelint」');
+        }
+        if (!String(stylRule.message).includes('CssSyntaxError')) problems.push('文案没说明为什么不能加宽 glob');
+        if (!String(stylRule.message).includes('lint:style')) problems.push('文案没指名那条会骗人的命令');
+      }
+
+      // antd：候选只能声明重置层，且必须有规则说清首屏
+      if (JSON.stringify(antdCss) !== JSON.stringify(['ant-design-vue/dist/reset.css'])) {
+        problems.push('antd 的样式入口不该有重置层以外的文件（组件样式是运行时注入的）');
+      }
+      const antdRule = rules.find((rule) => rule.id === 'antd-x-cssinjs');
+      if (!antdRule) problems.push('缺 antd-x-cssinjs 规则：首屏无样式没人告诉用户');
+      else {
+        if (antdRule.level !== 'warn') problems.push('antd-x-cssinjs 的级别必须是 warn（能跑，只是闪一下）');
+        if (antdRule.when.ui !== 'ant-design-vue') problems.push('antd-x-cssinjs 没对准 antd');
+        const modes = [...(antdRule.when.render ?? [])].sort().join(',');
+        if (modes !== 'hybrid,ssg,ssr') problems.push(`antd-x-cssinjs 的 render 应为 ssr/ssg/hybrid（实际 ${modes}）`);
+        if (!String(antdRule.message).includes('extractStyle')) problems.push('文案没给出 extractStyle 这条出路');
+      }
+      return problems;
+    };
+
+    const antd = BY_KEY.get('ui').options.find((item) => item.value === 'ant-design-vue');
+    assert(antd, 'ui 组应有 ant-design-vue 候选');
+    const real = { rules: OPTIONS.rules, globFor: globOf, antdCss: (antd.css ?? []).map((item) => item.path) };
+    eq(audit(real), [], '覆盖边界必须被如实说明');
+
+    // 变异对照（四条，必须各自报红 —— 否则上面的 eq 只是装饰）：
+    const dropRule = (id) => audit({ ...real, rules: OPTIONS.rules.filter((rule) => rule.id !== id) });
+    eq(dropRule('stylelint-x-stylus').length, 1, '变异：删掉 stylus 规则后应报一条');
+    eq(
+      audit({ ...real, rules: OPTIONS.rules.map((r) => (r.id === 'antd-x-cssinjs' ? { ...r, level: 'info' } : r)) }).length,
+      1,
+      '变异：把 antd 规则降级成 info 后应报一条',
+    );
+    eq(
+      audit({ ...real, globFor: (pre) => (pre === 'stylus' ? '**/*.{css,styl}' : globOf(pre)) }).length,
+      1,
+      '变异：stylus 的 glob 真的去扫 .styl 后应报一条',
+    );
+    eq(
+      audit({ ...real, antdCss: [...real.antdCss, 'ant-design-vue/dist/antd.css'] }).length,
+      1,
+      '变异：给 antd 补一条不存在的全量样式后应报一条',
+    );
+  });
 }
 
 /* ================================================================== *
@@ -4010,7 +4103,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 22, '规则总数');
+    eq(OPTIONS.rules.length, 24, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));

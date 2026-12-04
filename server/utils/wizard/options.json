@@ -1216,6 +1216,30 @@
         ]
       },
       "message": "Vant 的暗色由 <van-config-provider theme=\"dark\"> 驱动：它只在**自己那层元素**上挂 `.van-theme-dark`，靠主题变量覆盖组件颜色（全量 CSS 里唯一的暗色入口就是它）；而 Color Mode 切换的是 <html> 上的 `.dark` 类 —— 本模板的 tokens.*、dark.css 以及 Arco / TDesign 那几套都吃这个类。两者没有任何自动联动：同选后点「深色」，页面底色与文字变深，Vant 组件仍是浅色那套，而且不报任何错。出路：在 app.vue 里用 `<van-config-provider :theme=\"colorMode.value === 'dark' ? 'dark' : 'light'\">` 包住页面内容（`useColorMode()` 来自 @nuxtjs/color-mode），或者不用 ConfigProvider，改为在 dark.css 里覆盖 `--van-*` 变量。不改的后果是「暗色只做了一半」，而这种半成品在明亮环境里看不出来。"
+    },
+    {
+      "id": "stylelint-x-stylus",
+      "level": "warn",
+      "when": {
+        "preprocessor": "stylus",
+        "lintTools": [
+          "stylelint"
+        ]
+      },
+      "message": "Stylelint 没有 Stylus 解析器（它只认 CSS / SCSS / Less），所以 `lint:style` 的 glob 在 Stylus 产物里只能是 `**/*.css` —— 也就是说这条命令**只检查 base.css**，而你自己写的样式全在 `tokens.styl` 与 `.vue` 的 `<style lang=\"stylus\">` 里，一条都不在检查范围内；它每次都会绿，看起来却像是「样式审过了」（2026-12-04 实测：把 `tokens.styl` 直接喂给 stylelint 会以 `CssSyntaxError: Missed semicolon` 退 2，所以不能靠加宽 glob 绕过）。Prettier 同样不支持 Stylus，格式层面也没有兜底。出路：样式层改用 Sass 或 Less —— 它们有官方生态配置（stylelint-config-standard-scss / -standard-less），`lint:style` 的 glob 也会自动带上对应的扩展名；确实要用 Stylus 就接受「风格只靠人工 review」，别把 `pnpm lint:style` 的绿灯当成覆盖证明。不改的后果是风格问题攒到 review 才暴露，而门禁一直是绿的。"
+    },
+    {
+      "id": "antd-x-cssinjs",
+      "level": "warn",
+      "when": {
+        "ui": "ant-design-vue",
+        "render": [
+          "ssr",
+          "ssg",
+          "hybrid"
+        ]
+      },
+      "message": "Ant Design Vue 4 的组件样式是 **CSS-in-JS**（运行时由 cssinjs 注入），候选声明的 `dist/reset.css` 只是重置层：服务端渲染 / 预渲染出的 HTML 里只有 `class=\"ant-btn ant-btn-primary\"` 这类类名，没有任何组件 CSS（2026-12-04 实测 SSG 产物：`<style>` 标签 0 个，`.ant-btn-primary{` 也不在 `_nuxt/*.css` 里）。于是首屏会先闪一下无样式按钮，hydration 之后才补上 —— 而且不报任何错。SPA 模式没有这个问题（首帧本来就是空壳）。出路：在 `nuxt.config.ts` 的手写区加 `antd: { extractStyle: true }`，并把 app.vue 的页面内容用模块提供的 `<AExtractStyle>` 包一层（模块默认 `extractStyle: false`，只开配置不包组件不会生效）；或者接受这一次闪烁，把首屏交给骨架屏遮挡。不改的后果是每个 antd 产物在弱网下都能看到一次样式跳变。"
     }
   ]
 }

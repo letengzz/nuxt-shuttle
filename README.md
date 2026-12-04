@@ -471,6 +471,22 @@ node scripts/run-gates.mjs
   不写、不删、不装。原先这里会一路走到读候选清单、抛 `ENOENT` 退 1 —— 一个刚初始化好的仓库
   报错，而错误文本在讲用户没听说过的文件。要核对产物用 `--check`，要重放用 `--template-config`。
   A30 钉着（含「没有快照时必须回到报错」的变异）。
+- **Stylus 产物里 `pnpm lint:style` 是绿的，但你的样式一条都没被检查**：Stylelint 只认
+  CSS / SCSS / Less，没有 Stylus 解析器 —— 把 `tokens.styl` 直接喂给它，实测
+  `CssSyntaxError: Missed semicolon` 退 2，所以 `lint:style` 的 glob 只能写 `**/*.css`，
+  而那份 glob 在 stylus 产物里只命中 `base.css` 一个文件。Prettier 同样不支持 `.styl`，
+  格式层面也没有兜底。这不是可以靠加宽 glob 修的问题（加了就是每次必红），所以它是一条
+  `warn` 规则（`stylelint-x-stylus`）：要真检查就换 Sass / Less，要继续用 Stylus 就把绿灯
+  当成「只检查了原生 CSS」。B36 同时钉住「能覆盖的三个预处理器 glob 必须覆盖真实产物」
+  与「stylus 的 glob 不许含 styl」——两个方向相反的判据，改错任一边都红。
+- **Ant Design Vue 4 的组件样式是 CSS-in-JS，首屏一定先闪一下**：候选声明的
+  `dist/reset.css` 只是重置层，组件 CSS 由 cssinjs 在运行时注入。2026-12 实测 SSG 产物：
+  预渲染 HTML 里 `<style>` 标签 0 个、`.ant-btn-primary{` 也不在 `_nuxt/*.css` 里，
+  只有 `class="ant-btn ant-btn-primary"` 这类类名 —— 样式要等 hydration 才补上。
+  `@ant-design-vue/nuxt` 有 `extractStyle` 选项（默认 `false`），但**只开配置不够**：
+  它还会注册一个 `<AExtractStyle>` 组件，必须用它包住 app.vue 的内容才真的提取。
+  所以这是 `warn` 规则（`antd-x-cssinjs`）而不是模板默认值：改动落在用户手写区，
+  「要不要为一次闪烁去包里层组件」应该由用户决定。B36 钉着候选只能声明重置层。
 
 ## License
 
