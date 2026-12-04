@@ -417,13 +417,21 @@ node scripts/run-gates.mjs
   提示消失（`nuxt.config.ts` 手写区已就地注明）。这条**没有**做成规则：规则的 `when` 只能表达
   「同一个组里任选其一（OR）」，写不出「同时勾了 i18n 与 seo」，硬写会在只选 i18n 时误报；
   要让它成为规则得先给 `when` 加「同组全含」语义（见 `.workbuddy/prompts/feature-backlog.md`）。
-- **依赖不写版本，等于把产物交给上游的 major**：2026-12 实测两处 —— `typescript` 装到 7.x 后
-  `vue-tsc` 3.3 通过 `typescript/lib/*` 深层路径加载失败（`ERR_PACKAGE_PATH_NOT_EXPORTED`，
-  选了严格模式时 `pnpm typecheck` 必红，`verify` 第 12 项也跟着红）；`eslint` 装到 10.x 后
-  typescript-eslint 8 直接**拒绝启动**（`typescript-eslint does not support TS 7.0`，退 2），
-  不是「解析器不生效、逐文件报 Parsing error」——老版本是后者，新版本改成启动即抛，
-  所以 `pnpm lint` 连一条规则都没跑就结束。临时修法是在产物里手工
-  `pnpm add -D typescript@^5.9.0 eslint@^9`；让候选能声明版本说明符属引擎改动（待确认）。
+- **依赖不写版本，等于把产物交给上游的 major**：2026-12 实测三态（同一个仓库，只改 `typescript`）——
+  ① 装了 `typescript@7.x`（`pnpm add -D typescript` 现在的落点）：`vue-tsc` 3.3 通过
+  `typescript/lib/*` 深层路径加载失败（`ERR_PACKAGE_PATH_NOT_EXPORTED`，`pnpm typecheck` 必红、
+  `verify` 第 12 项跟着红），`eslint` 则在**启动阶段**就抛 `typescript-eslint does not support TS 7.0`
+  退 2，一条规则都没跑；② 项目里**根本没有** `typescript`（没勾严格模式）：`@nuxt/eslint-config`
+  用 `isPackageExists('typescript')` 决定要不要装 TS 解析器，没有就整块不生效 ——
+  于是 `.ts` 文件退回 espree，`app/stores/app.ts` 里第一个类型标注就报
+  `Parsing error: Unexpected token :`；③ `typescript@^5.9` + `eslint@10` 实测两者都干净通过
+  （eslint 10 本身不是原因，别被「逐文件 Parsing error」误导）。
+  临时修法统一是 `pnpm add -D typescript@^5.9.0 eslint@^9`；让候选能声明版本说明符属引擎改动（待确认）。
+- **首页自己声明标题，别让 `app.head.title` 兜底**：选了 SEO 模块后它的 `titleTemplate` 是
+  「`%s | 站点名`」，页面不自报标题时 `%s` 退回 `app.head.title` —— 而那里写的正是站点名，
+  于是 `<title>` 与 `og:title` 都变成「我的应用 | 我的应用」（2026-12 在真产物里实测，dev 与
+  build 一致）。基线的 `app/pages/index.vue` 因此有一行 `useHead({ title: '首页' })`；
+  新加页面同理，每个页面给自己的标题，站点名前缀由 SEO 模块补。B35 钉着这条（含变异对照）。
 - **`allowBuilds` 要覆盖整个依赖闭包**：pnpm 11+ 的 `strictDepBuilds` 会把「闭包里有一个未经审查的
   安装脚本」直接变成安装中断。向导已为三个已知的候选声明了许可（`@nuxt/image` → `sharp`、
   `ant-design-vue` → `@simonwep/pickr` → `core-js`、`@nuxt/ui` → `reka-ui` → `vue-demi`）。
