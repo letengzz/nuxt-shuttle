@@ -1462,6 +1462,40 @@ function simulateInstalled(dir) {
     eq(bareCode, 1, '既没有快照也没有选择文件时必须报错');
     includes(broken.text('error'), '.wizard-selection.json', '错误要指出缺的是哪个输入');
   });
+
+  g.check('A31 模板 CI 有两道：门禁 + 真初始化一次产物（模板全绿 ≠ 产物是好的）', async () => {
+    // 为什么需要第二条：matrix / selftest 都在**内存里**算计划，删除清单、marker 改写、
+    // 覆盖区、白名单只有真跑一次初始化才走一遍。历史上多次「本部门禁全绿、产物却跑不起来」
+    // 都是靠人工 /tmp 端到端发现的 —— 那条路径应该是自动的。
+    const ci = readFileSync(new URL('../.github/workflows/checks.yml', import.meta.url), 'utf8');
+    includes(ci, 'jobs:', 'CI 要有 jobs');
+    includes(ci, 'template:', '保留模板本体门禁这个 job');
+    assert(ci.includes('product:'), '新增「产物冒烟」job');
+
+    // 三条命令必须都落在 product job 里面 —— 只断言「整份文件里有」太松：
+    // 把它们写到 template job 里同样能过，但那等于在没初始化的仓库上跑 verify（必然 BLOCKED）。
+    const productJob = ci.slice(ci.indexOf('product:'));
+    for (const [needle, why] of [
+      ['scripts/init.mjs', '产物 job 必须真跑初始化（内存里算计划走不到删除 / 改写 / 白名单）'],
+      ['--check', '要跑漂移检测（磁盘 ↔ 小票）'],
+      ['scripts/verify.mjs', '要跑产物复核（只信磁盘，不信引擎自述）'],
+      ['--skip-install', '不装依赖：CI 只该验证引擎，不该变成一次安装测试'],
+    ]) {
+      includes(productJob, needle, why);
+    }
+
+    // 两个 job 都必须能在「没有 node_modules」的 runner 上跑完 —— 这是模板刻意保持的性质
+    // （引擎零依赖，A6 钉着）。所以 run 步骤里不该出现 pnpm install / lint / test
+    // （注释里提到这些词没关系，判据只看 `run:` 行）。
+    const runLines = ci.split('\n').filter((line) => /^\s*(-\s*)?run:/.test(line)).join('\n');
+    for (const forbidden of ['pnpm install', 'pnpm lint', 'pnpm test']) {
+      assert(!runLines.includes(forbidden), `CI 的 run 步骤里不该出现 \`${forbidden}\`（需要已安装的依赖，模板本体没有）`);
+    }
+
+    // 变异对照：从 product job 里抹掉 verify 那一行 → 上面的逐项断言必须失配
+    const mutilated = productJob.replace(/verify\.mjs[^\n]*/g, '');
+    assert(!mutilated.includes('scripts/verify.mjs'), '变异：抹掉 verify 后「产物复核」这条判据应失配');
+  });
 }
 
 /* ================================================================== *
@@ -3381,6 +3415,66 @@ function simulateInstalled(dir) {
     includes(moduleOptions, 'pwa: {', '产物 MODULE_OPTIONS 里要落盘 pwa 段');
     includes(moduleOptions, 'navigateFallback: null', '产物里必须带着这一行（否则默认的 `/` 会让 SSR/SPA 的 SW 装不上）');
     includes(moduleOptions, "theme_color: '#", 'manifest 的 theme_color 要落盘');
+  });
+
+  g.check('B38 格式规则卡改了值，收尾必须说「规则变了、源码没变」', async () => {
+    // 为什么要有这一条：引导页第三列的缩进 / 引号 / 分号 / 行宽只写进配置文件，而**基线源码
+    // 固定是默认形态**（引擎零依赖，带不了格式化器）。于是把规则卡改成非默认值之后，
+    // 刚生成的产物一跑检查就满屏报错 —— 而报的全是基线文件，与用户写的代码无关。
+    // 2026-12-05 实测（/tmp 真装依赖）：eslintIndent=4 + eslintQuotes=double + eslintSemi=false
+    // → `pnpm lint` 111 个 error（lint 是 gates 的一条，等于出生即门禁红），`lint:fix` 后归零；
+    // prettierQuotes=double + printWidth=80 → `format:check` 报 8 个文件，`format` 后归零。
+    // 引擎能做的是**在收尾时说清该跑哪条**，这条断言盯的就是那句话不许消失/说错工具。
+    const hints = engineInternals.styleCardHints;
+
+    // 默认值：一个字都不该说（否则每次初始化都多一条噪音，用户很快就学会无视所有提示）
+    eq(hints({ lintTools: ['eslint'] }), [], '默认规则卡不该有提示（默认值就是基线源码的写法）');
+    eq(hints({ lintTools: [] }), [], '没勾任何工具时不该有提示');
+    eq(hints({ lintTools: ['eslint', 'prettier'], prettierIndent: '2' }), [], '只给默认值时同样不该有提示');
+
+    // ① ESLint 管格式的路径（Prettier 关掉时那三条规则才生成）
+    const eslintHint = hints({ lintTools: ['eslint'], eslintIndent: '4', eslintQuotes: 'double', eslintSemi: 'false' });
+    eq(eslintHint.length, 1, '三项都改了也只该有一条提示（分三条会淹没在同一段输出里）');
+    includes(eslintHint[0], '缩进 4 空格', '提示要把用户选的值念出来，别只说「你的选择」');
+    includes(eslintHint[0], '双引号', '同上：引号');
+    includes(eslintHint[0], '不写分号', '同上：分号');
+    includes(eslintHint[0], 'pnpm run lint:fix', '要给出能直接跑的命令');
+    includes(eslintHint[0], '基线源码', '要说明「变的是规则、不是源码」，否则用户会以为初始化坏了');
+
+    // ② Prettier 管格式的路径：此时 ESLint 的格式规则根本不会生成（eslint-config-prettier 关掉它们），
+    //    所以提示必须指向 format，不能指向 lint:fix —— 说错工具等于让人白跑一趟。
+    const prettierHint = hints({ lintTools: ['eslint', 'prettier'], eslintIndent: '4', prettierPrintWidth: '80' });
+    eq(prettierHint.length, 1, '只该有一条（ESLint 那侧被 prettier 关掉了，不该同时提示 lint:fix）');
+    includes(prettierHint[0], 'pnpm run format', '开 Prettier 时要指向 format');
+    assert(!prettierHint[0].includes('lint:fix'), '开 Prettier 时不能提示 lint:fix（那三条规则此时不存在）');
+    includes(prettierHint[0], '行宽 80', '行宽也算格式规则，改小/改大会重新折行');
+
+    // ③ Stylelint：独立开关与「Sass / Less 自带」两条来路都要认（与 renderPackageScripts 同判据）
+    const stylelintHint = hints({ lintTools: ['stylelint'], stylelintIndent: 'tab' });
+    eq(stylelintHint.length, 1, 'Stylelint 缩进改过要给一条提示');
+    includes(stylelintHint[0], 'pnpm run lint:style:fix', 'Stylelint 的出路是 lint:style:fix');
+    eq(
+      hints({ lintTools: [], preprocessor: 'sass', stylelintIndent: '4' }).length,
+      1,
+      'Sass 不勾 Stylelint 开关也会生成 lint:style，这条来路同样要提示',
+    );
+
+    // 走一遍真引擎：提示必须真的出现在收尾输出里（纯函数返回了、但没接到 runInit 上是最容易犯的错）
+    const dir = freshRepo('b38');
+    const { code, out } = await initRepo(dir, {
+      ui: 'none', modules: [], engineering: [], render: 'ssr',
+      lintTools: ['eslint'], eslintIndent: '4', eslintQuotes: 'double', eslintSemi: 'false',
+    });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    includes(out.text('note'), 'pnpm run lint:fix', '收尾输出里要有那条提示');
+
+    // 变异对照：把规则卡改回默认值 → 同一段代码必须不再提示（证明它真的在读选择，而不是永远打印）
+    const plain = freshRepo('b38-plain');
+    const mutation = await initRepo(plain, {
+      ui: 'none', modules: [], engineering: [], render: 'ssr', lintTools: ['eslint'],
+    });
+    eq(mutation.code, 0, '默认选择的初始化退出码');
+    assert(!mutation.out.text('note').includes('lint:fix'), '变异：规则卡回到默认值后不该再提示');
   });
 }
 
