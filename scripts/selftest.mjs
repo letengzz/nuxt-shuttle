@@ -3285,15 +3285,21 @@ function simulateInstalled(dir) {
     );
   });
 
-  g.check('B37 PWA 候选：manifest 与令牌同色，离线能力按渲染模式如实提示', async () => {
-    // 这一条盯两类事：
+  g.check('B37 PWA 候选：manifest 与令牌同色，SW 装得上，离线能力按渲染模式如实提示', async () => {
+    // 这一条盯三类事：
     //   ① 候选里那几行 manifest 不是「顺手抄的」：name / lang 决定产物里 manifest.webmanifest
     //      的内容（模块默认取 package.json 的 name，产物里那个值也是 nuxt-shuttle），
     //      theme_color 则必须在 manifest 里写**字面量** —— manifest 吃不到 CSS 变量，
     //      抄错就是「开屏色与站点主色对不上」，肉眼可见且没有任何门禁会报。
-    //   ② 离线能力与渲染模式强相关，且方向与直觉相反：SSR 反而最弱。2026-12-04 实测
-    //      @vite-pwa/nuxt 2.0.5 的 precache 清单 —— SSR 构建 12 条（js/css/json，HTML 0 条）、
-    //      混合构建 14 条（只有预渲染的 `/`）、SSG 构建含 `/`、`200`、`404`。
+    //   ② `navigateFallback: null` 不是可选项而是**必需项**。2026-12-05 实测（同一组选择只换
+    //      渲染模式，逐份求值产物里的 sw.js）：模块默认把 navigateFallback 设成 `/`，于是
+    //      sw.js 结尾写 `registerRoute(new NavigationRoute(createHandlerBoundToURL('/')))`；
+    //      而 createHandlerBoundToURL 在「'/' 不在预缓存清单里」时**直接抛** non-precached-url ——
+    //      SSR（precache 12 条）与 SPA（16 条）都不含 HTML，于是 SW **装不上**
+    //      （浏览器报「ServiceWorker script evaluation failed」）；传 null 后两份 sw.js 都正常求值。
+    //   ③ 离线能力与渲染模式强相关，且方向与直觉相反：SSR 反而最弱。precache 实测 ——
+    //      SSR 12 条 / SPA 16 条（HTML 0 条）、混合 14 条（只有预渲染的 `/`）、
+    //      SSG 含 `/`、`200`、`404`、`/en`。所以规则只该提示「运行时渲染」的那两种模式。
     const pwa = BY_KEY.get('modules').options.find((o) => o.value === 'pwa');
     assert(pwa, 'modules 组应有 pwa 候选');
     eq(pwa.deps, ['@vite-pwa/nuxt'], 'pwa 的 deps');
@@ -3302,8 +3308,15 @@ function simulateInstalled(dir) {
     eq(pwa.css, [], 'pwa 不引样式（没有 css 槽可落）');
     includes(pwa.config, 'pwa: {', 'config 的顶层键是 pwa');
     includes(pwa.config, 'registerType: ', '要显式写 registerType（默认 prompt 会在新版本时弹出更新提示）');
+    includes(pwa.config, 'workbox: { navigateFallback: null }', '必须关掉 navigateFallback：默认的 `/` 会让 SSR/SPA 的 sw.js 抛 non-precached-url、SW 装不上');
     includes(pwa.config, "name: '我的应用'", 'manifest 的 name 不能是模板名');
     includes(pwa.config, "lang: 'zh-CN'", 'manifest 的 lang');
+
+    // 候选的 desc 是用户在向导里唯一会读到的那句话：不能再写「可离线打开」这种无条件承诺
+    // （SSR / SPA 只是装得上，离线打开仍会失败），note 里也得交代 navigateFallback 这个前提。
+    assert(!/可离线打开/.test(pwa.desc), 'desc 不能无条件承诺「可离线打开」——只有 SSG / 混合模式成立');
+    includes(pwa.desc, '渲染模式', 'desc 要把「能否离线」指回渲染模式');
+    includes(pwa.note, 'navigateFallback', 'note 要交代候选已经关掉 navigateFallback');
 
     const tokens = readFileSync(
       new URL('./templates/generated/app/assets/styles/tokens.css', import.meta.url),
@@ -3321,23 +3334,28 @@ function simulateInstalled(dir) {
       .map((item) => item.rule);
     const rule = OPTIONS.rules.find((r) => r.id === 'pwa-x-server-render');
     assert(rule, '应有 pwa-x-server-render 规则');
-    // 级别必须是 warn：SSR/混合下「可安装 + 静态资源秒开」仍然成立，只是离线导航不行；
+    // 级别必须是 warn：运行时渲染的模式下「可安装 + 静态资源秒开」仍然成立，只是离线导航不行；
     // 写成 block 会把 PWA 从最常用的两种模式里直接摘掉，等于劝人别要这个功能。
     eq(rule.level, 'warn', 'pwa-x-server-render 的级别');
-    eq([...(rule.when.render ?? [])].sort().join(','), 'hybrid,ssr', '规则只看这两种模式（SSG 下 HTML 会进预缓存）');
+    eq([...(rule.when.render ?? [])].sort().join(','), 'spa,ssr', '规则只看「运行时渲染」的两种模式（SSG 与混合会把 HTML 放进预缓存，实测可离线）');
     includes(rule.message, '出路：', '提示里要给出可操作的出路');
-    includes(rule.message, 'navigateFallback', '出路要落到具体的配置项上');
+    includes(rule.message, 'navigateFallback', '提示要解释「已关掉 navigateFallback」这一前提');
     includes(rule.message, 'precache', '提示要点名「清单里没有 HTML」这个真因');
+    includes(rule.message, 'non-precached-url', '提示要点名默认 navigateFallback 会让 sw.js 抛的具体错误');
 
     assert(hitIds(OPTIONS, { modules: ['pwa'], render: 'ssr' }).includes('pwa-x-server-render'), 'SSR 下必须提示离线打开会失败');
-    assert(hitIds(OPTIONS, { modules: ['pwa'], render: 'hybrid' }).includes('pwa-x-server-render'), '混合模式只覆盖预渲染路由，同样要提示');
-    eq(
-      hitIds(OPTIONS, { modules: ['pwa'], render: 'ssg' }).filter((id) => id === 'pwa-x-server-render'),
-      [],
-      'SSG 下不该提示（实测 `/`、`200`、`404` 都进了清单）',
-    );
+    assert(hitIds(OPTIONS, { modules: ['pwa'], render: 'spa' }).includes('pwa-x-server-render'), 'SPA 下同样没有 HTML 进清单，必须提示');
+    for (const render of ['ssg', 'hybrid']) {
+      eq(
+        hitIds(OPTIONS, { modules: ['pwa'], render }).filter((id) => id === 'pwa-x-server-render'),
+        [],
+        `${render} 下不该提示（实测 sw.js 里有 '/'，预缓存也含它）`,
+      );
+    }
 
-    // 变异对照：把 when.render 改成只认 ssg，SSR 就必须失配 —— 证明上面那条真的在看选择。
+    // 变异对照（方向相反的两条）：
+    //   ① 把 when.render 改成只认 ssg → SSR/SPA 都必须失配，证明上面那两条真的在看选择；
+    //   ② 把候选里的 navigateFallback: null 抠掉 → 静态断言必须报红，证明它真的被盯着。
     const mutated = {
       ...OPTIONS,
       rules: OPTIONS.rules.map((r) => (r.id === 'pwa-x-server-render' ? { ...r, when: { ...r.when, render: 'ssg' } } : r)),
@@ -3347,6 +3365,8 @@ function simulateInstalled(dir) {
       [],
       '变异：规则不再匹配 ssr 时应失配',
     );
+    const withoutNull = pwa.config.replace(/[^\n]*workbox: \{ navigateFallback: null \},?/, '');
+    assert(!withoutNull.includes('workbox: { navigateFallback: null }'), '变异：把那行抠掉后，「必须有 navigateFallback: null」这条断言应失配');
 
     // 走一遍真引擎：模块包写在 deps 里但没进 modules 区间，产物就是「装了没启用」，
     // 症状是构建完没有 sw.js，且不报任何错。
@@ -3359,6 +3379,7 @@ function simulateInstalled(dir) {
       /\/\/ >>> TEMPLATE:MODULE_OPTIONS\n([\s\S]*?)\n\s*\/\/ <<< TEMPLATE:MODULE_OPTIONS/,
     )?.[1] ?? '';
     includes(moduleOptions, 'pwa: {', '产物 MODULE_OPTIONS 里要落盘 pwa 段');
+    includes(moduleOptions, 'navigateFallback: null', '产物里必须带着这一行（否则默认的 `/` 会让 SSR/SPA 的 SW 装不上）');
     includes(moduleOptions, "theme_color: '#", 'manifest 的 theme_color 要落盘');
   });
 }
