@@ -361,11 +361,18 @@ node scripts/run-gates.mjs
   另外两个默认值值得知道：请求体上限 2 MB、限流 150 次 / 5 分钟（都可用 `security.requestSizeLimiter` /
   `security.rateLimiter` 调）。
 - **PWA 的离线能力取决于渲染模式，SSR 反而最弱**：`@vite-pwa/nuxt` 的预缓存清单是构建期扫产物
-  生成的，而 SSR 产物里根本没有预渲染的 HTML —— 实测 `sw.js` 的 precache 只有 12 条
+  生成的，而 SSR 与 SPA 产物里根本没有预渲染的 HTML —— 实测 `sw.js` 的 precache 分别是 12 条与 16 条
   （js / css / json / manifest），HTML **0 条**，于是断网后刷新或从桌面图标打开仍会去网络、
-  拿到浏览器自己的错误页；混合模式只覆盖预渲染的那几条（实测 14 条里只有首页 1 条 HTML），
-  SSG 才会把 `/`、`200`、`404` 一起收进去。这一条由 warn 规则 `pwa-x-server-render` 提示，
-  出路是改用 SSG，或给 `pwa.workbox.navigateFallback` 指一个离线兜底页（该页要自己新建）。
+  拿到浏览器自己的错误页。预渲染出 HTML 的两种模式才真能离线：SSG 的清单里有 `/`、`200`、`404`、`/en`，
+  混合模式有预渲染的 `/`。这一条由 warn 规则 `pwa-x-server-render` 提示，出路是改用 SSG 或混合模式。
+  另一个坑更隐蔽：模块默认给 `navigateFallback` 设成 `/`，`sw.js` 结尾于是写
+  `registerRoute(new NavigationRoute(createHandlerBoundToURL('/')))`，而 `createHandlerBoundToURL`
+  在「`/` 不在预缓存清单里」时**直接抛** `non-precached-url` —— 也就是默认配置下 SSR / SPA 产物的
+  Service Worker **根本装不上**（浏览器控制台报 `ServiceWorker script evaluation failed`），
+  不是「装上但离线打不开」。所以候选里写了 `workbox: { navigateFallback: null }`（实测四种模式的
+  `sw.js` 都能正常求值），别删。代价是「未知路由不再回落到缓存的首页」—— SSG 与混合产物里每条路由
+  都是真实的预渲染文件，按 URL 精确命中预缓存，通常无感；真要「任何路径都回首页」，就按上面的错误
+  自己补一个预渲染的兜底页再把 `navigateFallback` 指过去。
   另外三点：① `manifest.icons` 故意留空 —— 模板不生成 PNG，缺图标时浏览器只是不显示安装按钮，
   离线照常可用，要可安装就自己往 `public/` 放两个 PNG 再登记；② `registerType` 用的是 `autoUpdate`
   （新 SW 装好即接管、不弹「有新版本」），长表单场景应改成 `prompt`；③ dev 下模块默认不注册
