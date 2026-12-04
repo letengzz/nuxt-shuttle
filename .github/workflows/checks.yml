@@ -1,13 +1,15 @@
 # 模板本体的持续集成。
 #
-# 只跑两条门禁：全矩阵 dry-run 与引擎自测 —— 它们的 requires 都是空数组
-# （见 scripts/gates.json），也就是说**不需要 node_modules** 就能跑。
-# 这不是巧合，是模板刻意保持的性质：引擎要在「还没装依赖」的仓库里工作，
-# 自测也一样。于是 CI 不必 pnpm install，一条命令几十秒出结果；
-# 反过来说，哪天有人往引擎里加了第三方 import，A6 会先报红，CI 也不会因此变慢。
+# 两个 job，都**不需要 pnpm install**：
+#   · template —— 全矩阵 dry-run 与引擎自测（gates.json 里 requires 为空的两条）；
+#   · product  —— 真在临时目录里初始化一份产物，再用 --check / verify --fast 复核。
+# 第二条是本轮新增的：模板本体自己的门禁全绿，并不等于「用户点完初始化拿到的仓库」是好的
+# —— 删除清单、marker 改写、覆盖区、白名单这些只有在真跑一次初始化之后才走一遍。
+# 它同样不需要依赖：`--skip-install` 是有语义的（引擎会打印补装命令），
+# verify 的第 11/12 项会如实记成 SKIP 而不是 PASS。
 #
-# 产物级的门禁（verify / drift / lint / test / typecheck）依赖 template.config.json
-# 与已安装的依赖，只能在「初始化之后的仓库」里跑，因此不在这里重复。
+# 产物级的门禁（lint / test / typecheck）需要真的装一遍依赖，跑起来是分钟级，
+# 留给本地与产物仓库自己的 CI，不在这里重复。
 name: checks
 
 on:
@@ -41,3 +43,58 @@ jobs:
       # 而不是把两条命令抄一遍 —— 抄一遍就多了一个会漂移的事实来源。
       - name: 门禁（matrix + engine-selftest）
         run: node scripts/run-gates.mjs --skip verify,drift,lint,test,typecheck
+
+  product:
+    name: 产物冒烟（初始化 + 复核）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 为什么在临时目录里跑，而不是原地跑：引擎会删文件，就地跑等于让 CI 自己改工作区，
+      # 后续步骤看到的就不是被测试的那份代码了。拷一份出来，脏的只是副本。
+      #
+      # 选择刻意不用默认值：默认方案（全 none + 不勾工具）几乎不生成文件、也不装依赖，
+      # 是覆盖面最小的一档。这里挑一组会产生模板文件、模块配置、样式入口、Docker 与测试栈的组合，
+      # 让 preflight、marker 改写、覆盖区、白名单四条路径都走一遍。
+      - name: 在临时目录初始化一份产物
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/product"
+          rm -rf "$work"
+          mkdir -p "$work"
+          tar -c --exclude=./node_modules --exclude=./.git --exclude=./.nuxt --exclude=./.output . | tar -x -C "$work"
+
+          cat > "$RUNNER_TEMP/selection.json" <<'JSON'
+          {
+            "ui": "element-plus",
+            "preprocessor": "less",
+            "atomic": "unocss",
+            "render": "ssg",
+            "modules": ["pinia", "vueuse", "i18n", "seo"],
+            "engineering": ["test", "docker"],
+            "lintTools": ["eslint", "prettier", "stylelint"],
+            "eslintIndent": "2",
+            "eslintQuotes": "single",
+            "eslintSemi": "true",
+            "stylelintIndent": "2",
+            "prettierIndent": "2",
+            "prettierQuotes": "single",
+            "prettierSemi": "true",
+            "prettierPrintWidth": "100"
+          }
+          JSON
+
+          node "$work/scripts/init.mjs" --root "$work" --selection "$RUNNER_TEMP/selection.json" --skip-install --fast
+
+      # --check 与 verify 是两条独立的判据：前者比「磁盘 ↔ 小票」，后者只信磁盘。
+      # 只跑其中一条时，另一条对应的缺陷（快照写错 / 引导器没删干净）都发现不了。
+      - name: 漂移检测（init --check）
+        run: node "$RUNNER_TEMP/product/scripts/init.mjs" --root "$RUNNER_TEMP/product" --check
+
+      - name: 产物复核（verify --fast）
+        run: node "$RUNNER_TEMP/product/scripts/verify.mjs" --root "$RUNNER_TEMP/product" --fast
