@@ -9,6 +9,12 @@
  */
 const { appName } = useRuntimeConfig().public;
 
+// 这一页自己声明标题，而不是靠 nuxt.config.ts 里 app.head.title 兜底。
+// 因为选了 SEO 模块之后，它的 titleTemplate 是「%s | 站点名」：页面不自报标题时
+// %s 会退回 app.head.title（那里写的正是站点名），标签页与 og:title 于是变成
+// 「我的应用 | 我的应用」。给页面一个和站点名不同的标题，模板拼出来才正常。
+useHead({ title: '首页' });
+
 const steps = [
   { cmd: 'pnpm dev', text: '启动开发服务（就是你现在看到的这一页）' },
   { cmd: 'pnpm run check', text: '比对仓库现状与 template.config.json，看有没有漂移' },

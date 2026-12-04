@@ -3151,6 +3151,46 @@ function simulateInstalled(dir) {
     includes(config, 'virtual:uno.css', 'css 区间里要留着虚拟样式入口');
     eq(quotedKeys(readText(dir, 'uno.config.ts')), [], '产物里的 uno.config.ts 也要是格式化后的写法');
   });
+
+  g.check('B35 首页自己声明标题：选了 SEO 也不会拼出「站点名 | 站点名」', async () => {
+    // `@nuxtjs/seo` 把 app.head.titleTemplate 设成「%s | 站点名」。页面不自报标题时
+    // %s 退回 app.head.title —— 而那里与 site.name 写的是同一个默认站点名
+    // （都取自「我的应用」这个统一默认值），于是 <title> 与 og:title 都变成
+    // 「我的应用 | 我的应用」（2026-12-04 在真产物里实测，开发与生产一致）。
+    //
+    // 修法不是改站点名（那是品牌），而是让首页声明一个「页」级的标题。
+    // 这条断言盯的就是这个差：模板里首页的自报标题 ≠ seo 候选里的站点名。
+    const page = readText(TEMPLATE_ROOT, 'scripts/templates/baseline/app/pages/index.vue');
+    const own = /useHead\(\{\s*title:\s*'([^']+)'/.exec(page);
+    assert(own, '首页基线必须用 useHead 声明自己的标题（否则 SEO 的 titleTemplate 会把站点名拼两遍）');
+
+    const seo = BY_KEY.get('modules').options.find((o) => o.value === 'seo');
+    assert(seo, 'modules 组应有 seo 候选');
+    const siteName = /name:\s*'([^']+)'/.exec(String(seo.config ?? ''));
+    assert(siteName, 'seo 候选的 config 里应写 site.name');
+    assert(
+      own[1] !== siteName[1],
+      `首页标题不能等于站点名：都是「${siteName[1]}」时标题会拼成「${siteName[1]} | ${siteName[1]}」`,
+    );
+
+    // 变异对照：把首页标题改回站点名，判据必须能检出（证明它真的在比，而不是恒真）。
+    const mutation = page.replace(`title: '${own[1]}'`, `title: '${siteName[1]}'`);
+    eq(
+      /useHead\(\{\s*title:\s*'([^']+)'/.exec(mutation)?.[1] === siteName[1],
+      true,
+      '变异：首页标题改回站点名后必须能检出重复',
+    );
+
+    // 真引擎：覆盖区是 raw copy，产物首页应原样带着这一行。
+    const dir = freshRepo('b35');
+    const { code, out } = await initRepo(dir, { modules: ['seo'], engineering: [], lintTools: [] });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    includes(
+      readText(dir, 'app/pages/index.vue'),
+      `useHead({ title: '${own[1]}' })`,
+      '产物首页要带着自己的标题',
+    );
+  });
 }
 
 /* ================================================================== *
