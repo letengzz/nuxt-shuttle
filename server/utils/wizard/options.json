@@ -672,6 +672,22 @@
           "files": [],
           "css": [],
           "config": "security: {\n  // removeLoggers 的默认值 true 走的是 esbuild 的 drop，而 Vite 8 的默认压缩器是 oxc：\n  // 两个选项同时存在时 oxc 生效、esbuild 被忽略（构建日志里那句\n  // \"Both esbuild and oxc options were set\" 就是它，实测 console.log 仍留在产物 chunk 里）。\n  // 传一个对象则会换成 unplugin-remove 走**转译期**删除（该插件 apply: 'build'，\n  // dev 不受影响）：实测 console.log 与 debugger 消失、console.error 保留。\n  removeLoggers: { consoleType: ['log'] },\n},"
+        },
+        {
+          "value": "pwa",
+          "label": "离线可用（PWA）",
+          "desc": "Service Worker 预缓存静态资源 + Web App Manifest，可离线打开、可安装到桌面",
+          "note": "@vite-pwa/nuxt v2：构建期生成 sw.js / workbox-*.js / manifest.webmanifest（dev 下默认不注册，devOptions.enabled 为 false）；manifest 的 name 与 lang 在候选里写成「我的应用」/ zh-CN。图标不由模板生成 —— 要出现安装按钮，自己放两个 PNG 进 public/ 再登记 pwa.manifest.icons。离线能力与渲染模式强相关，向导会按模式提示。",
+          "deps": [
+            "@vite-pwa/nuxt"
+          ],
+          "devDeps": [],
+          "modules": [
+            "@vite-pwa/nuxt"
+          ],
+          "files": [],
+          "css": [],
+          "config": "pwa: {\n  // autoUpdate：新 SW 装好即 skipWaiting + clientsClaim，用户不用点「刷新以更新」。\n  // 代价是「正在看的页面」也可能在下次导航时换成新版本，长表单场景要自己改成 prompt。\n  registerType: 'autoUpdate',\n  // manifest 由模块在构建期落成 manifest.webmanifest。name / short_name 写「我的应用」\n  // 是为了不把模板名带进产物（模块默认取 package.json 的 name，而那个值也是 nuxt-shuttle）。\n  // icons 故意不写：模板不替你生成 PNG，留空时浏览器只是不显示安装按钮，离线照常可用。\n  manifest: {\n    name: '我的应用',\n    short_name: '我的应用',\n    lang: 'zh-CN',\n    start_url: '/',\n    scope: '/',\n    display: 'standalone',\n    background_color: '#ffffff',\n    // 与 tokens.css 的 --brand-500 同值：manifest 里只能用字面色值，吃不到 CSS 变量。\n    theme_color: '#00dc82',\n  },\n},"
         }
       ]
     },
@@ -1240,6 +1256,20 @@
         ]
       },
       "message": "Ant Design Vue 4 的组件样式是 **CSS-in-JS**（运行时由 cssinjs 注入），候选声明的 `dist/reset.css` 只是重置层：服务端渲染 / 预渲染出的 HTML 里只有 `class=\"ant-btn ant-btn-primary\"` 这类类名，没有任何组件 CSS（2026-12-04 实测 SSG 产物：`<style>` 标签 0 个，`.ant-btn-primary{` 也不在 `_nuxt/*.css` 里）。于是首屏会先闪一下无样式按钮，hydration 之后才补上 —— 而且不报任何错。SPA 模式没有这个问题（首帧本来就是空壳）。出路：在 `nuxt.config.ts` 的手写区加 `antd: { extractStyle: true }`，并把 app.vue 的页面内容用模块提供的 `<AExtractStyle>` 包一层（模块默认 `extractStyle: false`，只开配置不包组件不会生效）；或者接受这一次闪烁，把首屏交给骨架屏遮挡。不改的后果是每个 antd 产物在弱网下都能看到一次样式跳变。"
+    },
+    {
+      "id": "pwa-x-server-render",
+      "level": "warn",
+      "when": {
+        "modules": [
+          "pwa"
+        ],
+        "render": [
+          "ssr",
+          "hybrid"
+        ]
+      },
+      "message": "Service Worker 能把页面离线打开，靠的是预缓存清单里**有 HTML**，而这份清单是构建期扫产物生成的：SSR 产物根本没有预渲染的 HTML，实测 `sw.js` 的 precache 只有 12 条（js / css / json / manifest），HTML **0 条** —— 断网后刷新或从桌面图标直接打开仍走网络，拿到的是浏览器自己的错误页。混合模式好一点但只覆盖预渲染的那几条：实测首页在清单里（14 条中 1 条 HTML），`/admin/**` 这类运行时渲染的路由与 SSR 相同。于是「装了 PWA 却离线打不开」不是配置写错，而是这个组合本身决定的。出路：要真离线就把渲染模式改成 SSG（此时 `/`、`200`、`404` 都会进清单，实测），或者给 `pwa.workbox.navigateFallback` 指一个离线兜底页（例如 `/offline`，该页需要你自己新建并预渲染）；只想做「可安装 + 静态资源秒开」就保留现状，别指望离线。不改的后果是用户第一次断网访问必然失败，而这恰好是 PWA 最被期待的用途。"
     }
   ]
 }
