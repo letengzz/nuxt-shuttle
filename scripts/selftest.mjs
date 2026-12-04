@@ -1692,7 +1692,7 @@ function simulateInstalled(dir) {
     eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromOtherGroups], '模块数组');
     // 依赖去重排序：pinia 与 @pinia/nuxt 都由 pinia 选项提供，不能重复
     eq(a.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 只出现一次');
-    assert(order.length === 10, 'modules 组应有 10 个候选');
+    assert(order.length === 11, 'modules 组应有 11 个候选');
   });
 
   g.check('B7 工程开关与代码检查工具决定生成的脚本', async () => {
@@ -3475,6 +3475,70 @@ function simulateInstalled(dir) {
     });
     eq(mutation.code, 0, '默认选择的初始化退出码');
     assert(!mutation.out.text('note').includes('lint:fix'), '变异：规则卡回到默认值后不该再提示');
+  });
+
+  g.check('B39 表单校验候选：模块自动导入要真的挂上，且不引样式、不抢 config 键', async () => {
+    // 为什么要有这一条：`modules` 组不参与矩阵枚举（矩阵只枚举四个单选组），所以「只装包、
+    // 没注册成模块」这类错法跑 matrix 看不出来 —— 症状是构建日志干净、`useForm` 却是 undefined
+    // （自动导入没挂上），直到用户写第一行表单才炸。2026-12-05 实测（隔离目录 prepare + 产物
+    // `nuxi generate`）：`@vee-validate/nuxt@4.15.1` 的 setup 只做 addImports / addComponent /
+    // addMjsAlias，prepare 后 `.nuxt/imports.d.ts` 有 useForm 等 21 个组合式函数、
+    // `components.d.ts` 有 Form / Field / FieldArray / ErrorMessage；`<Field name="email">`
+    // 在预渲染 HTML 里落成 `<input type="email" name="email">`，说明 SSR 阶段不依赖浏览器 API。
+    const forms = BY_KEY.get('modules').options.find((o) => o.value === 'vee-validate');
+    assert(forms, 'modules 组应有 vee-validate 候选');
+
+    // 判据写成纯函数：真候选用它，下面两条变异也用它（改坏候选 → 同一组判据必须报红）。
+    const audit = (cand, plan) => {
+      const problems = [];
+      if (!(cand.deps ?? []).includes('vee-validate')) {
+        problems.push('deps 缺 vee-validate：addImports 按包名从产物根解析，pnpm 的隔离布局下拿不到传递依赖');
+      }
+      if (!(cand.devDeps ?? []).includes('@vee-validate/nuxt')) problems.push('devDeps 缺 @vee-validate/nuxt（它只在构建期用）');
+      if (!(cand.modules ?? []).includes('@vee-validate/nuxt')) problems.push('modules 缺 @vee-validate/nuxt：包装了也不会启用');
+      if ((cand.files ?? []).length) problems.push('不该生成文件（模块自带 autoImports，不需要插件文件）');
+      if ((cand.css ?? []).length) problems.push('不该引样式（这套组件没有内置 CSS）');
+      if (cand.config) problems.push('不该有 config 段：MODULE_OPTIONS 的顶层键全局共享，同选时会撞（B13）');
+      if (!plan.modules.includes('@vee-validate/nuxt')) problems.push('plan.modules 里没有模块');
+      if (plan.deps.includes('@vee-validate/nuxt')) problems.push('构建期模块不该进运行时 deps');
+      if (!plan.deps.includes('vee-validate')) problems.push('plan.deps 里没有 vee-validate');
+      return problems;
+    };
+
+    const solo = ctxOf({ modules: ['vee-validate'], lintTools: [] }).plan;
+    eq(audit(forms, solo), [], '候选字段与计划自洽');
+
+    // 多选组矩阵枚举不到，所以按选择构造一遍：与另一个多选候选同勾时，模块数组按**声明序**排
+    const withPwa = ctxOf({ modules: ['vee-validate', 'pwa'], lintTools: [] }).plan;
+    eq(withPwa.modules, ['@vite-pwa/nuxt', '@vee-validate/nuxt'], '两个候选同选时模块按声明序（pwa 在前）');
+    eq(withPwa.deps.filter((d) => d === 'vee-validate').length, 1, 'vee-validate 只出现一次');
+
+    // 变异对照一：漏写 modules（最常见的错法：以为装了包就等于启用）
+    const dropped = audit(
+      { ...forms, modules: [] },
+      { ...solo, modules: solo.modules.filter((m) => m !== '@vee-validate/nuxt') },
+    );
+    assert(dropped.some((p) => p.includes('modules 缺')), `变异：漏写 modules 必须被抓到（实际 ${JSON.stringify(dropped)}）`);
+    // 变异对照二：顺手加一个 config 段（看起来更贴心，实际会抢 MODULE_OPTIONS 的顶层键）
+    const extra = audit({ ...forms, config: 'veeValidate: {}' }, solo);
+    assert(extra.some((p) => p.includes('config')), `变异：多写 config 段必须被抓到（实际 ${JSON.stringify(extra)}）`);
+
+    // 走一遍真引擎：「装了没启用」在产物里只有一处证据 —— TEMPLATE:MODULES 区间。
+    const dir = freshRepo('b39');
+    const { code, out } = await initRepo(dir, {
+      ui: 'none', modules: ['vee-validate'], engineering: [], lintTools: [], render: 'ssr',
+    });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const productConfig = readText(dir, 'nuxt.config.ts');
+    includes(productConfig, "'@vee-validate/nuxt'", '产物的 modules 区间里要出现模块名');
+    // `--skip-install` 不写 package.json 的依赖（既有语义：真正的依赖由 install 阶段的 pnpm add 落盘），
+    // 所以这里读快照里记下的计划 —— verify 第 11 项也是靠它判断「装了没装」。
+    const snapshot = JSON.parse(readText(dir, 'template.config.json'));
+    assert(snapshot.plan.deps.includes('vee-validate'), '计划里的运行时依赖要有 vee-validate');
+    assert(snapshot.plan.devDeps.includes('@vee-validate/nuxt'), '计划里模块要落在 devDeps');
+    assert(!snapshot.plan.deps.includes('@vee-validate/nuxt'), '模块不该同时进运行时 deps');
+    const moduleOptions = productConfig.match(/>>> TEMPLATE:MODULE_OPTIONS\n([\s\S]*?)<<< TEMPLATE:MODULE_OPTIONS/)?.[1] ?? '';
+    assert(!moduleOptions.includes('veeValidate'), 'MODULE_OPTIONS 区间里不该有 veeValidate 段（候选没有 config）');
   });
 }
 
