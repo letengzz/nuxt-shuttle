@@ -404,6 +404,17 @@ node scripts/run-gates.mjs
   （`devOptions.enabled` 为 `false`，实测 `pnpm dev` 的 HTML 里没有 `sw.js` 引用、也不生成 `dev-dist/`），
   所以想调 SW 得自己把它打开。候选里那个 `pwa:` 顶层键也是它独有的，manifest 的 `name` / `lang` /
   `theme_color` 由 B37 钉着（`theme_color` 必须等于 tokens 的 `--brand-500` 字面值）。
+- **表单校验候选是「零样式 + 零配置」，代价是产物里没有示例代码**：`@vee-validate/nuxt` 只做三件事 ——
+  `addImports`（`useForm` / `useField` / `useFieldError` 等 21 个组合式函数）、`addComponent`
+  （`Form` / `Field` / `FieldArray` / `ErrorMessage`）、`addMjsAlias`。它不生成文件、不引 CSS，
+  也不读 `config` 段，所以候选里没有 `config` —— 多写一段会去抢 `MODULE_OPTIONS` 的顶层键（B13 的
+  同选撞键，B39 也盯着「不该有 config」）。两点值得知道：① `vee-validate` 必须进**运行时** `deps`：
+  自动导入是按包名从产物根解析的，pnpm 的隔离布局下解析不到 `@vee-validate/nuxt` 的传递依赖
+  （症状是构建期 `Cannot find module 'vee-validate'`）；② 模块把 `vee-validate` 写成**精确版本**依赖
+  （4.15.1），而候选这侧是 `^4.15`，两者能 dedupe 时只有一份 —— 万一哪天解析出两份，
+  症状是 `useFormContext()` 拿不到上下文（provide/inject 的 Symbol 来自不同副本，且不报错），
+  把两边版本对齐即可。验证方式：`<Field name="email">` 在预渲染 HTML 里落成
+  `<input type="email" name="email">`，说明校验链路在服务端就能跑，不需要浏览器 API。
 - **生产构建删日志这件事，默认配置其实做不到**：`nuxt-security` 的 `removeLoggers: true` 走的是
   `vite.esbuild.drop`，而 Vite 8 的默认压缩器是 oxc —— 两个选项同时存在时 oxc 生效、esbuild 被忽略
   （构建日志里那句 `Both esbuild and oxc options were set` 就是它）。实测：默认配置下
