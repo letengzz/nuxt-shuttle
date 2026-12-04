@@ -266,13 +266,22 @@ node scripts/run-gates.mjs
 `--check` 是这套模板真正的长期价值：模板的价值不在初始化那一刻，而在**半年后**。
 把它挂进 CI，任何对生成区的悄悄修改都会被拦住。
 
-模板本体自带一条最小流水线（`.github/workflows/checks.yml`），它只跑**不依赖依赖**的两条门禁 ——
-`matrix` 与 `engine-selftest` 的 `requires` 都是空数组，所以 CI 不需要 `pnpm install`：
+模板本体自带一条最小流水线（`.github/workflows/checks.yml`），两个 job 都**不需要安装依赖**
+（`matrix` 与 `engine-selftest` 的 `requires` 都是空数组）：
 
 ```yaml
-# 模板本体（本仓库）
+# 模板本体（本仓库）—— job: template
 - run: node scripts/run-gates.mjs --skip verify,drift,lint,test,typecheck
+
+# 产物冒烟 —— job: product（把仓库拷到临时目录真初始化一次，零写入工作区）
+- run: node $WORK/scripts/init.mjs --root $WORK --selection $SEL --skip-install --fast
+- run: node $WORK/scripts/init.mjs --root $WORK --check
+- run: node $WORK/scripts/verify.mjs --root $WORK --fast
 ```
+
+第二条是「模板本体全绿 ≠ 用户拿到的产物是好的」这一条防线的落点：删除清单、marker 改写、
+覆盖区、白名单这些只在真跑一次初始化时才走一遍。它用 `--skip-install`，所以 verify 的
+第 11 / 12 项如实记成 SKIP 而不是 PASS。
 
 初始化之后的**产物仓库**再挂这两条（依赖已安装、快照已存在）：
 
@@ -338,6 +347,22 @@ node scripts/run-gates.mjs
   与 `shared/` 被 `ignores` 排除 —— 它们不是你的代码，扫进去只会得到一屏解析错误。这条成立的前提是
   `@nuxt/eslint` 在 `nuxt.config.ts` 的 `modules` 里（勾 ESLint 时引擎会自动加），
   `eslint.config.mjs` 第一行读的 `.nuxt/eslint.config.mjs` 就由它在 `nuxt prepare` 时生成。
+- **格式规则卡改的是「规则」，不是「源码」**：第三列的缩进 / 引号 / 分号 / 行宽只写进
+  `eslint.config.mjs`、`.prettierrc.json`、`stylelint.config.mjs`，而**基线源码与生成区模板固定写成
+  默认形态**（2 空格 · 单引号 · 分号、行宽 100）—— 引擎零依赖，带不了格式化器，不可能按选择重排。
+  于是把这几张卡改成非默认值之后，**刚生成的产物一跑检查就满屏报错**，且报的全是基线文件、
+  与用户写的代码无关（2026-12-05 实测三份产物）：
+  - 只勾 ESLint（没勾 Prettier，格式规则由 ESLint 接管）：`eslintIndent=4` + `eslintQuotes=double`
+    + `eslintSemi=false` → `pnpm lint` **111 个 error**（`indent` / `quotes` / `semi` 三条规则各打一片），
+    而 `lint` 是 `pnpm gates` 的一条，等于产物出生就门禁红；`pnpm run lint:fix` 之后归零。
+  - 勾了 Prettier：`prettierQuotes=double` + `prettierPrintWidth=80` → `pnpm run format:check`
+    报 **8 个文件**（`app/stores/app.ts`、`server/api/health.get.ts`、`test/app.spec.ts`、
+    `uno.config.ts`、`vitest.config.ts`、`compose.yaml`、`pnpm-workspace.yaml`、`.prettierrc.json`），
+    `pnpm run format` 之后归零。
+  - `stylelintIndent` 改成 4 / Tab：`tokens.*` 与 `base.css` 是 2 空格写法 → `pnpm run lint:style` 逐行报缩进，
+    `pnpm run lint:style:fix` 之后归零。
+  所以引擎在初始化收尾会**主动提示**该跑哪条 `--fix` / `format`（`styleCardHints`，只在整体成功时打印）；
+  这不是"修好了"，而是把「规则变了、源码没变」这件事在用户还看着进度页时说清楚。
 - **`format` 只格式化应用代码，靠 `.prettierignore` 划边界**：产物里保留着引擎（`scripts/`、`shared/`），
   其中 `scripts/templates/generated/.prettierrc.json` 是**未渲染**的模板（`"semi": {{prettierSemi}},`），
   Prettier 扫到它是 JSON 解析错误，整条 `pnpm format` 直接退 2，连「哪些文件没格式化」都打印不出来。

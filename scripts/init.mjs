@@ -1073,6 +1073,80 @@ function emitInstallHint(plan, out, headline, root = null) {
   for (const command of commands) out.emit({ type: 'note', message: `  ${command}` });
 }
 
+/* ------------------------------------------------------------------ *
+ * 收尾提示：格式规则卡与基线源码的落差
+ *
+ * 引导页第三列的缩进 / 引号 / 分号 / 行宽是**给产物配规则**的，不是让引擎重排源码：
+ * 引擎零依赖、带不了格式化器，所以基线源码（`app/pages/index.vue`、
+ * `server/api/health.get.ts`、生成区模板、`tokens.*` 与 `base.css`）一律写成默认形态
+ * —— 2 空格 · 单引号 · 分号。
+ *
+ * 于是把规则卡改成别的值之后，**刚生成的产物一跑检查就满屏报错**：
+ *   · 关了 Prettier 只剩 ESLint 时，格式规则由 ESLint 接管 → `pnpm lint`（是门禁之一）红；
+ *   · 开了 Prettier 时 ESLint 那侧被 `eslint-config-prettier` 关掉 → `pnpm run format:check` 红；
+ *   · Stylelint 的缩进改过 → `pnpm run lint:style`（sass / less 产物自带）红。
+ * 三件事都不是用户代码的问题，而是「规则变了、源码没变」。命令是现成的
+ * （`lint:fix` / `format` / `lint:style:fix`），只差有人在他还看着进度页的时候说一句。
+ *
+ * 只提示、不自动跑：`--fix` 会改十几个文件，那该由用户自己按下。
+ * ------------------------------------------------------------------ */
+
+/** 把三态缩进值翻成人话（提示里出现「tab」比出现「tab 空格」更容易读）。 */
+function indentLabel(value) {
+  return value === 'tab' ? 'Tab' : `${value} 空格`;
+}
+
+function styleCardHints(selection) {
+  const lint = new Set(Array.isArray(selection.lintTools) ? selection.lintTools : []);
+  const hints = [];
+  const pre = selection.preprocessor;
+
+  // ① ESLint 管格式的那条路径：只勾 ESLint（或什么都没勾但 ESLint 在）且没开 Prettier。
+  //    开了 Prettier 时这三条规则根本不会生成（见 sections.mjs 的 eslintStyleRules）。
+  if (lint.has('eslint') && !lint.has('prettier')) {
+    const deviated = [
+      (selection.eslintIndent ?? '2') === '2' ? null : `缩进 ${indentLabel(selection.eslintIndent)}`,
+      (selection.eslintQuotes ?? 'single') === 'single' ? null : '双引号',
+      (selection.eslintSemi ?? 'true') === 'true' ? null : '不写分号',
+    ].filter(Boolean);
+    if (deviated.length) {
+      hints.push(
+        `ESLint 的格式规则选了「${deviated.join(' · ')}」，而产物里的基线源码是默认写法（2 空格 · 单引号 · 分号）`
+        + ' —— 这是「规则变了、源码没变」，不是代码有问题。先跑一次 `pnpm run lint:fix` 让两边对齐，'
+        + '`pnpm lint` 才会有意义（它是 `pnpm gates` 的一条）。',
+      );
+    }
+  }
+
+  // ② Prettier 管格式的那条路径：行宽也算，改小/改大会重新折行。
+  if (lint.has('prettier')) {
+    const deviated = [
+      (selection.prettierIndent ?? '2') === '2' ? null : `缩进 ${indentLabel(selection.prettierIndent)}`,
+      (selection.prettierQuotes ?? 'single') === 'single' ? null : '双引号',
+      (selection.prettierSemi ?? 'true') === 'true' ? null : '不写分号',
+      (selection.prettierPrintWidth ?? '100') === '100' ? null : `行宽 ${selection.prettierPrintWidth}`,
+    ].filter(Boolean);
+    if (deviated.length) {
+      hints.push(
+        `Prettier 的格式规则选了「${deviated.join(' · ')}」，而基线源码是默认写法（2 空格 · 单引号 · 分号 · 行宽 100）`
+        + ' —— 刚生成的产物跑 `pnpm run format:check` 会整份报红。先跑一次 `pnpm run format` 把基线按你的规则重排，'
+        + '之后再检查才是干净基线。',
+      );
+    }
+  }
+
+  // ③ Stylelint 的缩进：脚本有两处来路（独立开关 / Sass·Less 自带），与 renderPackageScripts 同判据。
+  const stylelintOn = lint.has('stylelint') || pre === 'sass' || pre === 'less';
+  if (stylelintOn && (selection.stylelintIndent ?? '2') !== '2') {
+    hints.push(
+      `Stylelint 的缩进选了「${indentLabel(selection.stylelintIndent)}」，而 tokens / base.css 是 2 空格写法`
+      + ' —— `pnpm run lint:style` 会对既有样式逐行报缩进。先跑一次 `pnpm run lint:style:fix`。',
+    );
+  }
+
+  return hints;
+}
+
 /**
  * 把 pnpm 的 `ERR_PNPM_IGNORED_BUILDS` 翻译成「该往哪写一行」。
  *
@@ -1698,6 +1772,13 @@ async function runInit(root, args, out) {
   const ok = failures.length === 0 && verifyCode === 0;
   for (const failure of failures) out.emit({ type: 'error', stage: 'init', message: failure });
 
+  // 规则卡改了值、基线源码还是默认写法 —— 这条落差必须在用户还看着收尾输出时说，
+  // 否则他下一次敲 `pnpm lint` / `pnpm format:check` 会以为初始化把自己弄坏了。
+  // 只在整体成功时才说：失败路径上多一句话只会淹没真正的错误。
+  if (ok) {
+    for (const hint of styleCardHints(plan.selection)) out.emit({ type: 'note', message: hint });
+  }
+
   if (failures.length) {
     // 失败时**保留**锁并写入 error：重开页面才看得到「上次卡在哪」，
     // 否则用户会看到「什么都没发生」然后点第二次。
@@ -1826,4 +1907,6 @@ export const internals = {
   foreignTreeHint,
   isGitTracked,
   runRollback,
+  // 「格式规则卡与基线源码写法不一致」的收尾提示（纯函数，自测直接喂选择）
+  styleCardHints,
 };

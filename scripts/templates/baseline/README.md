@@ -69,6 +69,26 @@ test/           单元测试
 
 ## 已知问题
 
+### `pnpm lint` / `pnpm run format:check` 一上来就报一堆缩进、引号、分号
+
+如果你在初始化时把「ESLint · 缩进 / 引号 / 分号」「Prettier · 缩进 / 引号 / 分号 / 行宽」
+「Stylelint · 缩进」这几张规则卡改成了非默认值，**这不是代码写错了**：
+
+规则卡只写进配置文件；而基线源码（本页 `app/pages/index.vue`、`server/api/health.get.ts`、
+`app/stores/app.ts`、`test/app.spec.ts`、`tokens.*`、`base.css`、几个配置模板）是按默认形态生成的
+—— 2 空格 · 单引号 · 分号 · 行宽 100，因为初始化引擎是零依赖的，带不了格式化器。
+两边不一致，第一次检查就会把基线文件逐行报出来。
+
+按你选的工具跑一次就行，之后的检查才是干净基线：
+
+```shell
+pnpm run lint:fix        # ESLint 管格式时（没勾 Prettier）
+pnpm run format          # Prettier 管格式时（format:check 会报红）
+pnpm run lint:style:fix  # Stylelint 的缩进改过时
+```
+
+初始化收尾时进度页（或 CLI 输出）也会提示该跑哪一条 —— 那是同一条提示，不是错误。
+
 ### `pnpm typecheck` / `pnpm lint` 一上来就失败
 
 `typescript` 与 `eslint` 的大版本当前正在漂移，而本工程声明的依赖不带版本上限：
