@@ -360,6 +360,18 @@ node scripts/run-gates.mjs
   出路是在托管方（Netlify / Vercel 的 headers、nginx 的 `add_header`、CDN 规则）把默认值抄过去。
   另外两个默认值值得知道：请求体上限 2 MB、限流 150 次 / 5 分钟（都可用 `security.requestSizeLimiter` /
   `security.rateLimiter` 调）。
+- **PWA 的离线能力取决于渲染模式，SSR 反而最弱**：`@vite-pwa/nuxt` 的预缓存清单是构建期扫产物
+  生成的，而 SSR 产物里根本没有预渲染的 HTML —— 实测 `sw.js` 的 precache 只有 12 条
+  （js / css / json / manifest），HTML **0 条**，于是断网后刷新或从桌面图标打开仍会去网络、
+  拿到浏览器自己的错误页；混合模式只覆盖预渲染的那几条（实测 14 条里只有首页 1 条 HTML），
+  SSG 才会把 `/`、`200`、`404` 一起收进去。这一条由 warn 规则 `pwa-x-server-render` 提示，
+  出路是改用 SSG，或给 `pwa.workbox.navigateFallback` 指一个离线兜底页（该页要自己新建）。
+  另外三点：① `manifest.icons` 故意留空 —— 模板不生成 PNG，缺图标时浏览器只是不显示安装按钮，
+  离线照常可用，要可安装就自己往 `public/` 放两个 PNG 再登记；② `registerType` 用的是 `autoUpdate`
+  （新 SW 装好即接管、不弹「有新版本」），长表单场景应改成 `prompt`；③ dev 下模块默认不注册
+  （`devOptions.enabled` 为 `false`，实测 `pnpm dev` 的 HTML 里没有 `sw.js` 引用、也不生成 `dev-dist/`），
+  所以想调 SW 得自己把它打开。候选里那个 `pwa:` 顶层键也是它独有的，manifest 的 `name` / `lang` /
+  `theme_color` 由 B37 钉着（`theme_color` 必须等于 tokens 的 `--brand-500` 字面值）。
 - **生产构建删日志这件事，默认配置其实做不到**：`nuxt-security` 的 `removeLoggers: true` 走的是
   `vite.esbuild.drop`，而 Vite 8 的默认压缩器是 oxc —— 两个选项同时存在时 oxc 生效、esbuild 被忽略
   （构建日志里那句 `Both esbuild and oxc options were set` 就是它）。实测：默认配置下
