@@ -688,6 +688,23 @@
           "files": [],
           "css": [],
           "config": "pwa: {\n  // autoUpdate：新 SW 装好即 skipWaiting + clientsClaim，用户不用点「刷新以更新」。\n  // 代价是「正在看的页面」也可能在下次导航时换成新版本，长表单场景要自己改成 prompt。\n  registerType: 'autoUpdate',\n  // navigateFallback 必须关掉：模块默认给它 '/'，于是 sw.js 结尾会写\n  //   registerRoute(new NavigationRoute(createHandlerBoundToURL('/')))\n  // 而 createHandlerBoundToURL 在「'/' 不在预缓存清单里」时**直接抛** non-precached-url。\n  // 预渲染出 HTML 的模式（SSG / 混合）有这个 '/'，运行时渲染的模式（SSR / SPA）没有 ——\n  // 实测逐份求值产物里的 sw.js：SSR 与 SPA 抛 non-precached-url，SSG 与混合正常，也就是\n  // 默认配置下这两种模式的 SW 根本装不上（浏览器控制台报「script evaluation failed」），\n  // 而不是「装上但离线打不开」。传 null 后 sw.js 只剩预缓存，四种模式都能装。\n  workbox: { navigateFallback: null },\n  // manifest 由模块在构建期落成 manifest.webmanifest。name / short_name 写「我的应用」\n  // 是为了不把模板名带进产物（模块默认取 package.json 的 name，而那个值也是 nuxt-shuttle）。\n  // icons 故意不写：模板不替你生成 PNG，留空时浏览器只是不显示安装按钮，离线照常可用。\n  manifest: {\n    name: '我的应用',\n    short_name: '我的应用',\n    lang: 'zh-CN',\n    start_url: '/',\n    scope: '/',\n    display: 'standalone',\n    background_color: '#ffffff',\n    // 与 tokens.css 的 --brand-500 同值：manifest 里只能用字面色值，吃不到 CSS 变量。\n    theme_color: '#00dc82',\n  },\n},"
+        },
+        {
+          "value": "vee-validate",
+          "label": "表单校验（VeeValidate）",
+          "desc": "声明式表单校验：字段与规则解耦，组合式函数和表单组件自动导入，不引任何样式",
+          "note": "vee-validate + @vee-validate/nuxt（官方模块）：自动导入 useForm / useField / useFieldError 等组合式函数与 Form / Field / FieldArray / ErrorMessage 四个组件，零 CSS、零 config 段。校验规则可以写成对象字面量（{ email: v => !!v || '必填' }）；想用 zod / yup / valibot 就自己装对应的 @vee-validate/zod 等包，模块检测到会自动接上 toTypedSchema",
+          "deps": [
+            "vee-validate"
+          ],
+          "devDeps": [
+            "@vee-validate/nuxt"
+          ],
+          "modules": [
+            "@vee-validate/nuxt"
+          ],
+          "files": [],
+          "css": []
         }
       ]
     },
