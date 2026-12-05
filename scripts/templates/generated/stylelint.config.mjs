@@ -1,9 +1,11 @@
 /**
  * Stylelint 配置。
  *
- * 这一个文件被 Sass 与 Less 两个选项共用 —— 引擎按所选预处理器把 extends 里的
+ * 这一个文件被四个预处理器选项共用 —— 引擎按所选预处理器把 extends 里的
  * 生态配置换成对应的那一项（stylelint-config-standard-scss / -standard-less）。
- * 没有这一层就得维护两个只差一行的文件，而「只差一行」正是最容易漂移的那种重复。
+ * Sass 与 Less 有官方生态配置，Stylus 与纯 CSS 没有：那时 extends 只剩核心那份
+ * `stylelint-config-standard`。没有这一层就得维护四个只差一行的文件，
+ * 而「只差一行」正是最容易漂移的那种重复。
  *
  * 格式化类规则（缩进）不在 stylelint 核心里：`indentation` 从 16 起被移除，
  * 现在归 `@stylistic/stylelint-plugin` 的 `@stylistic/indentation` 管。
@@ -17,8 +19,7 @@
 export default {
   plugins: ['@stylistic/stylelint-plugin'],
   extends: [
-    'stylelint-config-standard',
-    {{stylelintExtends}}
+    'stylelint-config-standard',{{stylelintExtends}}
   ],
   rules: {
     // 缩进：取值来自引导页「Stylelint · 缩进」规则卡

@@ -29,8 +29,7 @@ export default withNuxt(
   {
     rules: {
       // 页面与布局组件的文件名天然是单词（index、about），这条规则对它们是噪音
-      'vue/multi-word-component-names': 'off',
-{{eslintStyleRules}}
+      'vue/multi-word-component-names': 'off',{{eslintStyleRules}}
     },
   },
 );

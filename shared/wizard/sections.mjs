@@ -500,8 +500,14 @@ export function buildTemplateVars(selection, plan) {
     preprocessor: String(preprocessor),
     /** 预处理器对应的样式语言：供 lint 配置等使用 */
     styleLang: preprocessor === 'none' ? 'css' : String(preprocessor),
-    /** 逗号分隔时带引号的形态，可直接插进 JS 数组字面量；未选预处理器时为空 */
-    stylelintExtends: stylelintExtends ? `'${stylelintExtends}',` : '',
+    /** 生态共享配置：紧跟在核心那一行后面（**值自带换行与缩进**，见模板）。
+     *
+     * 为什么值以 `\n    ` 开头、模板里把占位符贴在 `'stylelint-config-standard',` 之后：
+     * Stylus 与纯 CSS 没有生态配置，这时该值为空串 —— 若占位符单独占一行，空值会在生成的
+     * 文件里留下一行「只有四个空格」的空白，外加一个悬空逗号（`extends: ['x',\n\n  ]`）。
+     * 贴身写之后，「空」就等于「什么都不加」，四种预处理器的产物都是干净的。
+     * B47 逐个组合盯着这一点。 */
+    stylelintExtends: stylelintExtends ? `\n    '${stylelintExtends}',` : '',
     /** Stylelint 的缩进规则行（含尾逗号），插进 rules 对象。
      *
      * 规则名带 `@stylistic/` 前缀：stylelint 16 起把格式化类规则整体移出核心包，
@@ -569,14 +575,19 @@ export function buildTemplateVars(selection, plan) {
     eslintPrettierImport: prettierOn ? "import prettier from 'eslint-config-prettier';" : '',
     /** eslint.config.mjs：withNuxt() 的第一个实参。Prettier 关闭时不传 —— 传了会把缩进/引号/分号规则一起关掉 */
     eslintPrettierArg: prettierOn ? '  prettier,' : '',
-    /** eslint.config.mjs：Prettier 关闭时才由 ESLint 管格式（开启后这块留空，避免写一组永远被关掉的规则） */
+    /** eslint.config.mjs：Prettier 关闭时才由 ESLint 管格式（开启后这块留空，避免写一组永远被关掉的规则）
+     *
+     * 值以换行开头，模板里那个占位符紧贴在上一行的逗号之后（见 eslint.config.mjs 模板）。
+     * 这正是**默认产物**走的那条路：勾了 Prettier（默认项）时该值为空，若占位符单独占一行，
+     * 生成的文件里 `rules: { 'vue/multi-word-component-names': 'off',` 后面就多一个悬空逗号
+     * 加一行空白。贴身写之后「空」等于「什么都不加」。B47 逐个组合盯着这一点。 */
     eslintStyleRules: prettierOn
       ? ''
-      : [
+      : `\n${[
           `      'indent': ['error', ${eslintIndentValue}, { SwitchCase: 1 }],`,
           `      'quotes': ['error', '${selection.eslintQuotes ?? 'single'}', { avoidEscape: true }],`,
           `      'semi': ['error', '${(selection.eslintSemi ?? 'true') === 'true' ? 'always' : 'never'}'],`,
-        ].join('\n'),
+        ].join('\n')}`,
     /** .prettierrc.json：JSON 字面量（布尔与数字不带引号） */
     prettierSemi: (selection.prettierSemi ?? 'true') === 'true' ? 'true' : 'false',
     prettierSingleQuote: (selection.prettierQuotes ?? 'single') === 'single' ? 'true' : 'false',
