@@ -1709,7 +1709,7 @@ function simulateInstalled(dir) {
     eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromOtherGroups], '模块数组');
     // 依赖去重排序：pinia 与 @pinia/nuxt 都由 pinia 选项提供，不能重复
     eq(a.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 只出现一次');
-    assert(order.length === 12, 'modules 组应有 12 个候选');
+    assert(order.length === 13, 'modules 组应有 13 个候选');
   });
 
   g.check('B7 工程开关与代码检查工具决定生成的脚本', async () => {
@@ -3884,6 +3884,100 @@ function simulateInstalled(dir) {
     assert(!/\bnpm (run|add|install)/.test(hardened), '变异：固定成 pnpm 时不该出现 npm 命令（说明断言真的在比字符串）');
     const mutated = style({ lintTools: ['eslint'], preprocessor: 'none', eslintIndent: '4' }, 'pnpm')[0];
     assert(!/\bnpm run/.test(mutated), '变异：同上，格式提示也真的按参数走');
+  });
+
+  g.check('B46 状态持久化候选：插件要挂在 Pinia 之后的模块位上，同选不重复', async () => {
+    // 为什么要有这一条：modules 组不参与矩阵枚举，而「持久化」是个**插件型**候选 ——
+    // 它自己不注册任何东西，全靠 pinia-plugin-persistedstate/nuxt 在 setup 里先问一句
+    //   if (!hasNuxtModule('pinia', nuxt)) { logger.warn('…will not work.'); return }
+    // 也就是说 @pinia/nuxt 没先装好，插件段静默不生效，构建日志里只有一行 warn（测试与门禁都不会红）。
+    // 2026-12-05 拆包实测（dist/nuxt/module.mjs + @nuxt/kit 的 hasNuxtModule）：
+    //   · hasNuxtModule 比的是 `meta.name === moduleName` 或 modules 数组里的字符串本身，
+    //     而 @pinia/nuxt 1.0.3 的 meta.name 恰好是 'pinia'（不是 '@pinia/nuxt'）→ 这个判据成立；
+    //   · 插件默认存储是 **cookie**，不是 localStorage：runtime/plugin.js 里
+    //     storage: p.storage ?? (options.storage ? … : storages.cookies())，
+    //     所以 SSR 首屏能读到持久化后的状态（换成 localStorage 就只有客户端能读）。
+    // 两点都不是构建能暴露的，只能钉在候选字段与计划顺序上。
+    const persist = BY_KEY.get('modules').options.find((o) => o.value === 'persist');
+    assert(persist, 'modules 组应有 persist 候选');
+
+    const audit = (cand, plan) => {
+      const problems = [];
+      const mods = cand.modules ?? [];
+      if (!mods.includes('@pinia/nuxt')) {
+        problems.push("modules 缺 @pinia/nuxt：插件的 setup 先查 hasNuxtModule('pinia')，没有就只打一行 warn");
+      }
+      if (!mods.includes('pinia-plugin-persistedstate/nuxt')) {
+        problems.push('modules 缺 pinia-plugin-persistedstate/nuxt：包本体不是 Nuxt 模块');
+      }
+      if (mods.includes('pinia-plugin-persistedstate')) problems.push('modules 不能写包名本体：真正注册的是子路径 /nuxt');
+      if (mods.indexOf('@pinia/nuxt') > mods.indexOf('pinia-plugin-persistedstate/nuxt')) {
+        problems.push('@pinia/nuxt 必须排在插件之前：模块按数组顺序安装，反了就等于没装 pinia');
+      }
+      if (!(cand.deps ?? []).includes('pinia')) problems.push('deps 缺 pinia：@pinia/nuxt 与插件运行时都要它');
+      if (!(cand.deps ?? []).includes('pinia-plugin-persistedstate')) problems.push('deps 缺 pinia-plugin-persistedstate：插件运行时要 import 它');
+      if ((cand.devDeps ?? []).length) problems.push('devDeps 该为空：三个包都是运行时/模块本体，不需要单独装构建期包');
+      if (cand.config) problems.push('不该有 config 段：模块 defaults 为空，多写只会去抢 MODULE_OPTIONS 的顶层键（B13）');
+      if (!(cand.files ?? []).includes('app/stores/app.ts')) {
+        problems.push('files 缺 app/stores/app.ts：没勾 Pinia 的产物也该有 store 骨架，否则「持久化」无处可写');
+      }
+      if ((cand.css ?? []).length) problems.push('不该引样式（插件没有 CSS）');
+      if (!plan.modules.includes('pinia-plugin-persistedstate/nuxt')) problems.push('plan.modules 里没有插件模块');
+      if (!plan.modules.includes('@pinia/nuxt')) problems.push('plan.modules 里没有 @pinia/nuxt');
+      if (plan.modules.indexOf('@pinia/nuxt') > plan.modules.indexOf('pinia-plugin-persistedstate/nuxt')) {
+        problems.push('plan 里插件排到了 pinia 之前');
+      }
+      if (plan.deps.filter((d) => d === 'pinia').length !== 1) problems.push('plan.deps 里 pinia 该恰好出现一次');
+      if (plan.deps.filter((d) => d === 'pinia-plugin-persistedstate').length !== 1) {
+        problems.push('plan.deps 里 pinia-plugin-persistedstate 该恰好出现一次');
+      }
+      return problems;
+    };
+
+    const solo = ctxOf({ modules: ['persist'], lintTools: [] }).plan;
+    eq(audit(persist, solo), [], '候选字段与计划自洽');
+    eq(solo.modules, ['@pinia/nuxt', 'pinia-plugin-persistedstate/nuxt'], '单独勾持久化时模块数组');
+    eq(solo.deps, ['@pinia/nuxt', 'pinia', 'pinia-plugin-persistedstate'], '单独勾持久化时依赖清单');
+
+    // 与「Pinia 状态管理」同选：依赖 / 模块 / 文件三处都要去重，且顺序与单独勾时一致
+    const withPinia = ctxOf({ modules: ['pinia', 'persist'], lintTools: [] }).plan;
+    eq(withPinia.deps, solo.deps, '与 Pinia 同选时依赖清单不变（plan 去重）');
+    eq(withPinia.modules, solo.modules, '与 Pinia 同选时模块顺序不变');
+    const reversed = ctxOf({ modules: ['persist', 'pinia'], lintTools: [] }).plan;
+    eq(reversed.modules, solo.modules, '输入顺序反了也不影响模块顺序（按声明序）');
+
+    // 变异对照一：漏写 @pinia/nuxt（最像「插件自己会带 pinia」的错法）
+    const noPinia = audit({ ...persist, modules: ['pinia-plugin-persistedstate/nuxt'] }, solo);
+    assert(noPinia.some((p) => p.includes('缺 @pinia/nuxt')), `变异：漏写 Pinia 必须被抓到（实际 ${JSON.stringify(noPinia)}）`);
+    // 变异对照二：顺序写反
+    const swapped = audit({ ...persist, modules: ['pinia-plugin-persistedstate/nuxt', '@pinia/nuxt'] }, solo);
+    assert(swapped.some((p) => p.includes('排在插件之前')), `变异：顺序写反必须被抓到（实际 ${JSON.stringify(swapped)}）`);
+    // 变异对照三：写包名本体
+    const wrongEntry = audit({ ...persist, modules: ['@pinia/nuxt', 'pinia-plugin-persistedstate'] }, solo);
+    assert(wrongEntry.some((p) => p.includes('包名本体')), `变异：写包名本体必须被抓到（实际 ${JSON.stringify(wrongEntry)}）`);
+    // 变异对照四：顺手写一个 config 段
+    const extra = audit({ ...persist, config: 'piniaPluginPersistedstate: { storage: "localStorage" }' }, solo);
+    assert(extra.some((p) => p.includes('config')), `变异：多写 config 段必须被抓到（实际 ${JSON.stringify(extra)}）`);
+
+    // 走一遍真引擎：模块数组的顺序在产物里只能看 TEMPLATE:MODULES 区间的文本顺序
+    const dir = freshRepo('b46');
+    const { code, out } = await initRepo(dir, {
+      ui: 'none', modules: ['persist'], engineering: [], lintTools: [], render: 'ssr',
+    });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const productConfig = readText(dir, 'nuxt.config.ts');
+    const modulesSection = productConfig.match(/>>> TEMPLATE:MODULES\n([\s\S]*?)<<< TEMPLATE:MODULES/)?.[1] ?? '';
+    includes(modulesSection, "'@pinia/nuxt'", '产物的 modules 区间里要有 @pinia/nuxt');
+    includes(modulesSection, "'pinia-plugin-persistedstate/nuxt'", '产物的 modules 区间里要有插件子路径');
+    assert(
+      modulesSection.indexOf("'@pinia/nuxt'") < modulesSection.indexOf("'pinia-plugin-persistedstate/nuxt'"),
+      '产物里 pinia 必须排在插件之前',
+    );
+    const moduleOptions = productConfig.match(/>>> TEMPLATE:MODULE_OPTIONS\n([\s\S]*?)<<< TEMPLATE:MODULE_OPTIONS/)?.[1] ?? '';
+    assert(!moduleOptions.includes('piniaPluginPersistedstate'), 'MODULE_OPTIONS 区间里不该有 piniaPluginPersistedstate 段');
+    const snapshot = JSON.parse(readText(dir, 'template.config.json'));
+    eq(snapshot.plan.deps, ['@pinia/nuxt', 'pinia', 'pinia-plugin-persistedstate'], '快照里记下的运行时依赖');
+    assert(existsSync(join(dir, 'app/stores/app.ts')), '产物里要有 store 骨架（没勾 Pinia 也要有）');
   });
 }
 
