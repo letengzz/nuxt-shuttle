@@ -266,8 +266,8 @@ node scripts/run-gates.mjs
 `--check` 是这套模板真正的长期价值：模板的价值不在初始化那一刻，而在**半年后**。
 把它挂进 CI，任何对生成区的悄悄修改都会被拦住。
 
-模板本体自带一条最小流水线（`.github/workflows/checks.yml`），两个 job 都**不需要安装依赖**
-（`matrix` 与 `engine-selftest` 的 `requires` 都是空数组）：
+模板本体自带一条最小流水线（`.github/workflows/checks.yml`），三个 job 都**不需要安装依赖**
+（`matrix` 与 `engine-selftest` 的 `requires` 都是空数组，另两个 job 用 `--skip-install`）：
 
 ```yaml
 # 模板本体（本仓库）—— job: template
@@ -277,11 +277,23 @@ node scripts/run-gates.mjs
 - run: node $WORK/scripts/init.mjs --root $WORK --selection $SEL --skip-install --fast
 - run: node $WORK/scripts/init.mjs --root $WORK --check
 - run: node $WORK/scripts/verify.mjs --root $WORK --fast
+
+# npm 路径 —— job: product-npm（先删 pnpm-lock.yaml、放一份 package-lock.json，再跑同样三步，
+# 外加一步「收尾日志里不许出现 pnpm 命令」的 grep 断言）
+- run: node $WORK/scripts/init.mjs --root $WORK --selection $SEL --skip-install --fast | tee $LOG
+- run: node $WORK/scripts/init.mjs --root $WORK --check
+- run: node $WORK/scripts/verify.mjs --root $WORK --fast
 ```
 
-第二条是「模板本体全绿 ≠ 用户拿到的产物是好的」这一条防线的落点：删除清单、marker 改写、
-覆盖区、白名单这些只在真跑一次初始化时才走一遍。它用 `--skip-install`，所以 verify 的
-第 11 / 12 项如实记成 SKIP 而不是 PASS。
+产物的那两个 job 是「模板本体全绿 ≠ 用户拿到的产物是好的」这一条防线的落点：删除清单、
+marker 改写、覆盖区、白名单这些只在真跑一次初始化时才走一遍。它们都用 `--skip-install`，
+所以 verify 的第 11 / 12 项如实记成 SKIP 而不是 PASS。
+
+`product-npm` 是 2026-12-05 补的第三个 job：包管理器由 lockfile 推断，而 npm 那条链本地几乎
+没人跑，于是写死 `pnpm` 的提示文案（收尾提示、verify 第 11/12 项）一路绿到用户真的用 npm
+初始化为止。它比 `product` 多一步 grep，判据是 `(^|[^p])npm` —— `pnpm` 里就藏着 `npm`
+（p + npm），裸子串会自己骗自己。A31 钉着「三个 job 与它们的命令」，
+README 这段与它必须同时改。
 
 初始化之后的**产物仓库**再挂这两条（依赖已安装、快照已存在）：
 
