@@ -413,7 +413,15 @@ node scripts/run-gates.mjs
   （症状是构建期 `Cannot find module 'vee-validate'`）；② 模块把 `vee-validate` 写成**精确版本**依赖
   （4.15.1），而候选这侧是 `^4.15`，两者能 dedupe 时只有一份 —— 万一哪天解析出两份，
   症状是 `useFormContext()` 拿不到上下文（provide/inject 的 Symbol 来自不同副本，且不报错），
-  把两边版本对齐即可。验证方式：`<Field name="email">` 在预渲染 HTML 里落成
+  把两边版本对齐即可。③ 官方示例的 `<Form @submit="handleSubmit(提交函数)">` 在**严格模式**下过不了
+  类型检查：`Form` 的 `onSubmit` 声明成 `SubmissionHandler`（`(values, ctx) => TReturn`），而
+  `handleSubmit()` 返回的是 `(e?: Event) => Promise<TReturn>` —— 参数类型对不上（4.15.1 的类型定义
+  自相矛盾）→ 实测 `TS2322`，`pnpm typecheck` 与 `verify` 第 12 项跟着红，**运行时却完全正常**
+  （表单照常校验、照常提交，所以特别容易被误诊成自己写错）。两种实测可用的写法：
+  `<Form @submit="() => onSubmit()">`（包一层、丢掉事件参数，Form 仍会把 values 交给 `handleSubmit`），
+  或者不用 `Form`、直接用原生 `<form novalidate @submit.prevent="onSubmit">` 承接（两种都实测
+  `pnpm typecheck` 退出码 0）；同选严格模式时由 warn 规则 `vee-validate-x-ts-strict` 提示。
+  验证方式：`<Field name="email">` 在预渲染 HTML 里落成
   `<input type="email" name="email">`，说明校验链路在服务端就能跑，不需要浏览器 API。
 - **生产构建删日志这件事，默认配置其实做不到**：`nuxt-security` 的 `removeLoggers: true` 走的是
   `vite.esbuild.drop`，而 Vite 8 的默认压缩器是 oxc —— 两个选项同时存在时 oxc 生效、esbuild 被忽略
@@ -472,6 +480,16 @@ node scripts/run-gates.mjs
   提示消失（`nuxt.config.ts` 手写区已就地注明）。这条**没有**做成规则：规则的 `when` 只能表达
   「同一个组里任选其一（OR）」，写不出「同时勾了 i18n 与 seo」，硬写会在只选 i18n 时误报；
   要让它成为规则得先给 `when` 加「同组全含」语义（见 `.workbuddy/prompts/feature-backlog.md`）。
+- **模板不随带 `public/robots.txt`**：`@nuxtjs/seo` 会把 `@nuxtjs/robots` 一起装进来，后者在启动阶段
+  **读走** `public/robots.txt`（合并进自己的配置），再把它**改名**成 `public/_robots.txt` —— 理由是
+  静态资源与 Nitro 路由不能同时提供 `/robots.txt`。后果是选了 seo 的产物第一次 `pnpm dev` / `pnpm build`
+  就把一个**被 git 跟踪的文件改名**：用户一行都没动，`git status` 里却出现 `D public/robots.txt` 与
+  `?? public/_robots.txt`（2026-12-05 实测，构建日志里那句 `Your robots.txt file was moved …` 就是它）。
+  而那份静态文件的内容是 `User-Agent: *` 加空 `Disallow:`，与「根本没有这个文件」完全等价；选了 seo
+  之后 robots 由模块生成 —— SSR 是 Nitro 路由、SSG 会预渲染成 `.output/public/robots.txt`
+  （实测两份都带 `Sitemap:` 行）。所以要写自己的抓取规则，别放 `public/robots.txt`（会被改名），
+  写进 `nuxt.config.ts` 手写区的 `robots:` 段，或者用模块认识的 `public/_robots.txt`。
+  模板与候选都不许带这个文件，B40 钉着。
 - **依赖不写版本，等于把产物交给上游的 major**：2026-12 实测三态（同一个仓库，只改 `typescript`）——
   ① 装了 `typescript@7.x`（`pnpm add -D typescript` 现在的落点）：`vue-tsc` 3.3 通过
   `typescript/lib/*` 深层路径加载失败（`ERR_PACKAGE_PATH_NOT_EXPORTED`，`pnpm typecheck` 必红、
@@ -482,6 +500,12 @@ node scripts/run-gates.mjs
   `Parsing error: Unexpected token :`；③ `typescript@^5.9` + `eslint@10` 实测两者都干净通过
   （eslint 10 本身不是原因，别被「逐文件 Parsing error」误导）。
   临时修法统一是 `pnpm add -D typescript@^5.9.0 eslint@^9`；让候选能声明版本说明符属引擎改动（待确认）。
+  这两类失败现在会**在报错行里直接给出解法**（`scripts/verify.mjs` 的 `typecheckDriftHint`：
+  认得 `ERR_PACKAGE_PATH_NOT_EXPORTED` + `vue-tsc` 与 `typescript-eslint does not support TS` 两个签名，
+  认得出来就只印解法、不再贴一屏堆栈），F20 钉着 —— 因为 `ts-strict` 是默认勾选项，
+  每个默认产物都会走到第 12 项，而人是在报错现场找答案的。② 那种情形（勾 ESLint 但没勾严格模式）
+  另有一条**收尾提示**：`init` 成功时会说清 `pnpm lint` 会红在 `app/stores/app.ts` 的哪个位置、
+  以及为什么不能直接 `pnpm add typescript`，B41 钉着。
 - **首页自己声明标题，别让 `app.head.title` 兜底**：选了 SEO 模块后它的 `titleTemplate` 是
   「`%s | 站点名`」，页面不自报标题时 `%s` 退回 `app.head.title` —— 而那里写的正是站点名，
   于是 `<title>` 与 `og:title` 都变成「我的应用 | 我的应用」（2026-12 在真产物里实测，dev 与
