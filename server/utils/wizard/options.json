@@ -515,7 +515,7 @@
         "pinia",
         "icon"
       ],
-      "desc": "按需追加。每一项只影响依赖清单与 modules 数组，彼此正交。",
+      "desc": "按需追加，彼此正交。候选除了依赖与 modules，还可能带生成文件（store 骨架、语言包）、配置段（i18n / site）与冲突提示，具体写在每一项的说明里。",
       "options": [
         {
           "value": "pinia",
@@ -529,6 +529,26 @@
           "devDeps": [],
           "modules": [
             "@pinia/nuxt"
+          ],
+          "files": [
+            "app/stores/app.ts"
+          ],
+          "css": []
+        },
+        {
+          "value": "persist",
+          "label": "Pinia 状态持久化",
+          "desc": "刷新页面后 store 还在：官方插件默认写 cookie，所以 SSR 首屏与客户端读到的是同一份状态",
+          "note": "pinia-plugin-persistedstate + 官方 Nuxt 模块（pinia-plugin-persistedstate/nuxt）：注入 persist 插件、并把 storages 导出成自动导入的 piniaPluginPersistedstate，零 CSS、零 config 段。用法是在 store 的第三个参数里写 { persist: true }（不写 persist 的 store 完全不受影响）。默认存储是 cookie —— 想换 localStorage 就写 { persist: { storage: 'localStorage' } }，代价是服务端拿不到、首屏要等 hydration。候选自带 Pinia 全套（没勾「Pinia 状态管理」也能用），两者同选时依赖 / 模块 / 文件由 plan 去重",
+          "deps": [
+            "pinia",
+            "@pinia/nuxt",
+            "pinia-plugin-persistedstate"
+          ],
+          "devDeps": [],
+          "modules": [
+            "@pinia/nuxt",
+            "pinia-plugin-persistedstate/nuxt"
           ],
           "files": [
             "app/stores/app.ts"
