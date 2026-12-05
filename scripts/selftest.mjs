@@ -76,7 +76,7 @@ import { lineReader, runCommand } from './lib/proc.mjs';
 import { isDirectRun } from './lib/entry.mjs';
 import { capturingEmitter, cleanSandbox, ensureDir, exists, makeRepo, readText, runDir, sandboxRoot, writeJson } from './lib/sandbox.mjs';
 import { checkRequires, exitCodeFor, formatState, internals as gatesInternals, parseCommand } from './run-gates.mjs';
-import { parseArgs as verifyParseArgs, runVerify } from './verify.mjs';
+import { parseArgs as verifyParseArgs, internals as verifyInternals, runVerify } from './verify.mjs';
 
 const TEMPLATE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -3539,6 +3539,98 @@ function simulateInstalled(dir) {
     assert(!snapshot.plan.deps.includes('@vee-validate/nuxt'), '模块不该同时进运行时 deps');
     const moduleOptions = productConfig.match(/>>> TEMPLATE:MODULE_OPTIONS\n([\s\S]*?)<<< TEMPLATE:MODULE_OPTIONS/)?.[1] ?? '';
     assert(!moduleOptions.includes('veeValidate'), 'MODULE_OPTIONS 区间里不该有 veeValidate 段（候选没有 config）');
+
+    // 官方示例的写法在严格模式下过不了类型检查（2026-12-05 实测 TS2322，运行时正常）：
+    // `ts-strict` 是默认勾选项，所以这对组合必须有提示，而且只在这对组合里出现 ——
+    // 没勾严格模式就没有 typecheck 要过，提示只会变成噪音。
+    const strictHit = validateSelection(OPTIONS, normalizeSelection(OPTIONS, { modules: ['vee-validate'], engineering: ['ts-strict'] })).find(
+      (hit) => hit.rule === 'vee-validate-x-ts-strict',
+    );
+    assert(strictHit, '表单校验 + 严格模式应命中写法提示');
+    eq(strictHit.level, 'warn', '这是写法提示，不是阻断（运行时确实能跑）');
+    includes(strictHit.message, 'TS2322', '提示要带出真实错误码，用户才能和自己看到的对上号');
+    includes(strictHit.message, '() => onSubmit()', '要给一种能直接抄的写法');
+    includes(strictHit.message, '@submit.prevent', '要给出第二种写法（原生表单承接）');
+    const withoutStrict = validateSelection(OPTIONS, normalizeSelection(OPTIONS, { modules: ['vee-validate'], engineering: ['test'] }));
+    assert(
+      !withoutStrict.some((hit) => hit.rule === 'vee-validate-x-ts-strict'),
+      '不勾严格模式时不该提示（没有类型检查要过）',
+    );
+  });
+
+  g.check('B40 模板不得随带由 SEO 模块接管的静态文件（public/robots.txt、sitemap.xml）', async () => {
+    // 为什么要有这一条：`@nuxtjs/seo` 会把 `@nuxtjs/robots` 一起装进来，后者在 setup 阶段
+    // **读走**项目里的 `public/robots.txt`（合并进配置），然后把它**改名**成 `public/_robots.txt`，
+    // 理由是「静态资源」与「Nitro 路由」不能同时提供 /robots.txt（模块源码里那次 rename + warn）。
+    // 后果：选了 seo 的产物第一次 `pnpm dev` / `pnpm build` 就把一个**被 git 跟踪的文件改名** ——
+    // 用户一行都没改，`git status` 里却冒出 `D public/robots.txt` 与 `?? public/_robots.txt`
+    // （2026-12-05 在 /tmp 真产物里实测，构建日志同时打印 `Your robots.txt file was moved …`）。
+    // 而那份静态文件的内容是「User-Agent: * / Disallow:」，与「没有这个文件」完全等价；
+    // 选了 seo 之后 robots 由模块生成：SSR 是 Nitro 路由（实测带 `Sitemap:` 行），
+    // SSG 会预渲染成 `.output/public/robots.txt`（实测同样带 `Sitemap:`），静态那份纯属多余。
+    // 所以模板不再随带它；这条断言防的是「觉得少个文件不好看又加回来」。
+    const MODULE_OWNED = /^public\/(robots\.txt|sitemap\.xml)$/;
+    const audit = (files) => files.map((f) => String(f).replaceAll('\\', '/')).filter((f) => MODULE_OWNED.test(f));
+
+    // 正向：模板本体 public/ 下只有 favicon（robots / sitemap 交给模块生成）
+    const publicFiles = readdirSync(join(TEMPLATE_ROOT, 'public')).map((name) => `public/${name}`);
+    eq(audit(publicFiles), [], '模板的 public/ 下不该有 robots.txt / sitemap.xml（SEO 模块会接管并改名）');
+    assert(publicFiles.includes('public/favicon.ico'), 'favicon 仍应在 —— 否则说明这条断言根本没读到目录');
+
+    // 候选同样不许声明这类文件：候选的 files 会原样落盘，等于把冲突搬进产物
+    const declared = [];
+    for (const group of OPTIONS.groups) {
+      for (const item of group.options) {
+        for (const file of item.files ?? []) {
+          if (audit([file]).length) declared.push(`${item.value}: ${file}`);
+        }
+      }
+    }
+    eq(declared, [], '没有候选声明 public/robots.txt 或 public/sitemap.xml');
+
+    // 变异一：假候选的 files 里塞进 robots.txt —— 同一组判据必须报出来
+    eq(audit(['public/robots.txt']), ['public/robots.txt'], '变异：候选声明 robots.txt 必须被抓到');
+    // 变异二：模板目录里出现 robots.txt（正是本轮之前的状态）
+    eq(audit([...publicFiles, 'public/robots.txt']), ['public/robots.txt'], '变异：模板带 robots.txt 必须被抓到');
+    // 反向对照：favicon 这类真正的静态资源不该被这条判据误伤
+    eq(audit(['public/favicon.ico', 'public/images/logo.png']), [], '无关静态资源不该被拦');
+  });
+
+  g.check('B41 勾了 ESLint 却没勾严格模式：收尾必须说清 lint 会红在哪、怎么修', async () => {
+    // 实测背景（2026-12-05 /tmp 真装依赖：element-plus + less + ssg + eslint/prettier，未勾 ts-strict）：
+    // 产物里没有 `typescript` 包 → `@nuxt/eslint-config` 的 `isPackageExists('typescript')` 为假 →
+    // TS 解析器整块不挂 → `app/stores/app.ts` 报 `Parsing error: Unexpected token :`，`pnpm lint` 退 1；
+    // 而 `lint` 正是 `pnpm gates` 的一条。同一个产物里 `pnpm add -D typescript@^5.9.0` 之后复跑 lint = 0
+    // （`pnpm add` 会触发 postinstall 的 `nuxt prepare`，`.nuxt/eslint.config.mjs` 随之重新生成）。
+    const hints = engineInternals.lintToolchainHints;
+
+    const likely = hints({ lintTools: ['eslint', 'prettier'], engineering: ['test'] });
+    eq(likely.length, 1, '勾了 eslint 但没勾 ts-strict 时要有且只有一条提示');
+    includes(likely[0], 'typescript@^5.9.0', '要给能直接跑的命令');
+    includes(likely[0], 'Parsing error', '要点名真实报错，用户才能和自己看到的对上号');
+    includes(likely[0], 'pnpm gates', '要说明它连带让门禁红（lint 是 gates 的一条）');
+    includes(likely[0], '别装默认版本', '必须提醒「别直接 pnpm add typescript」—— 默认落 7.x，一样红');
+
+    // 不该提示的组合：勾了严格模式（自带 typescript）/ 根本没勾 ESLint
+    eq(hints({ lintTools: ['eslint'], engineering: ['ts-strict'] }), [], '勾了严格模式就没有这个问题');
+    eq(hints({ lintTools: ['prettier'], engineering: ['test'] }), [], '不勾 ESLint 就没有 TS 解析器这回事');
+    eq(hints({ lintTools: [], engineering: [] }), [], '什么都没勾时不打扰');
+
+    // 走一遍真引擎：提示必须真的出现在收尾输出里（纯函数返回了但没接上是最容易犯的错）
+    const dir = freshRepo('b41');
+    const { code, out } = await initRepo(dir, {
+      ui: 'none', modules: [], engineering: ['test'], lintTools: ['eslint'], render: 'ssr',
+    });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    includes(out.text('note'), 'typescript@^5.9.0', '收尾输出里要有那条提示');
+
+    // 变异对照：同一份代码，勾上严格模式后必须不再提示
+    const strictDir = freshRepo('b41-strict');
+    const strict = await initRepo(strictDir, {
+      ui: 'none', modules: [], engineering: ['ts-strict'], lintTools: ['eslint'], render: 'ssr',
+    });
+    eq(strict.code, 0, '勾了严格模式的初始化退出码');
+    assert(!strict.out.text('note').includes('typescript@^5.9.0'), '变异：勾上严格模式后不该再提示');
   });
 }
 
@@ -4340,6 +4432,51 @@ function simulateInstalled(dir) {
     assert(brokenRun.status !== 0, '模板本体缺 options.json 时必须失败退出，不能被「跳过」掩盖');
     assert(!/跳过：/.test(brokenRun.stdout ?? ''), '这种情况不许打印跳过');
   });
+
+  g.check('F20 第 12 项认得已知的版本漂移，并把解法直接说出来', async () => {
+    // 实测背景（2026-12-05，/tmp 真产物 tdesign+less+unocss+ssr+vee-validate 与另一份 hybrid 产物）：
+    // 第 12 项失败时吐的是 `ERR_PACKAGE_PATH_NOT_EXPORTED` 的 node 堆栈 —— 用户读不出
+    // 「typescript 装到 7.x 了」。`ts-strict` 又是默认勾选，于是**每个默认产物**都撞这一段。
+    // 解法（钉回 5.9）写在 README 里，但人是在报错现场找答案的，所以失败说明里也念一遍。
+    const { typecheckDriftHint, formatTypecheckFailure } = verifyInternals;
+
+    // ① 两类真实输出（原文截自实跑日志）
+    const vueTsc = [
+      '    at Object.run (/tmp/x/node_modules/.pnpm/vue-tsc@3.3.14_typescript@7.0.2/node_modules/vue-tsc/index.js:64:20)',
+      "  code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'",
+    ];
+    includes(typecheckDriftHint(vueTsc.join(' | ')), 'typescript@^5.9.0', 'vue-tsc 那条要给出钉版本的命令');
+    includes(
+      typecheckDriftHint('Error: typescript-eslint does not support TS 7.0.'),
+      'typescript@^5.9.0',
+      'typescript-eslint 那条同样是版本问题，解法相同',
+    );
+
+    // ② 无关失败不许硬塞解法：错把真正的类型错误当漂移，用户会先去改错地方
+    eq(typecheckDriftHint('TS2345: Argument of type string is not assignable'), null, '真类型错误不该被认成漂移');
+    eq(typecheckDriftHint(''), null, '空输出不误报');
+    eq(
+      typecheckDriftHint("code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'"),
+      null,
+      '只有错误码、没有 vue-tsc / typescript 字样时不下结论（别的包的 exports 问题也长这样）',
+    );
+
+    // ③ 认得出来就只印解法：堆栈对用户没有信息量，还会把解法挤到行尾
+    const driftDetail = formatTypecheckFailure({ label: 'pnpm run typecheck', reason: '退出码 1', tailLines: vueTsc });
+    includes(driftDetail, '已知版本漂移', '失败说明要读得出「这是已知漂移」');
+    includes(driftDetail, 'pnpm add -D typescript@^5.9.0', '要给出能直接跑的命令');
+    assert(!driftDetail.includes('ERR_PACKAGE_PATH_NOT_EXPORTED'), '认出来之后不该再把堆栈贴一遍');
+
+    // ④ 认不出来的失败：最后几行输出必须保留 —— 那才是排查真问题的入口
+    const plain = formatTypecheckFailure({
+      label: 'pnpm run typecheck',
+      reason: '退出码 2',
+      tailLines: 'a\nb\nc\nd\ne\nf\ng'.split('\n'),
+    });
+    includes(plain, '退出码 2', '失败原因要在');
+    includes(plain, 'c | d | e | f | g', '只保留最后 6 行（否则长输出会淹没结论）');
+    assert(!plain.includes('已知版本漂移'), '认不出来时不许贴漂移结论');
+  });
 }
 
 /* ================================================================== *
@@ -4359,7 +4496,7 @@ function simulateInstalled(dir) {
   }
 
   g.check('R1 全部规则可被构造出来，且 level 与声明一致', async () => {
-    eq(OPTIONS.rules.length, 25, '规则总数');
+    eq(OPTIONS.rules.length, 26, '规则总数');
     const missed = [];
     for (const rule of OPTIONS.rules) {
       const selection = normalizeSelection(OPTIONS, sampleFor(rule));
