@@ -705,6 +705,26 @@
           ],
           "files": [],
           "css": []
+        },
+        {
+          "value": "sonner",
+          "label": "Toast 消息提示（vue-sonner）",
+          "desc": "「保存成功 / 已撤销」这类操作反馈的通用件：一行 toast() 弹出，自带样式与键盘可达的关闭按钮",
+          "note": "vue-sonner + 官方 Nuxt 模块（vue-sonner/nuxt，包名与本模块同一个包、子路径 /nuxt）：全局注册 <Toaster> 与 <LazyToaster> 组件、注入 $toast，样式取 vue-sonner/style.css 走 ui 槽，零 config 段。**用之前把 <Toaster /> 放进 app.vue 一次**（模板不敢无条件放：没选这个候选时它是未知组件，SSR 每个请求都会打一条 resolveComponent 警告），之后在组件里 import { toast } from 'vue-sonner' 调 toast.success('已保存')（模块也把同一个函数注入成 $toast）",
+          "deps": [
+            "vue-sonner"
+          ],
+          "devDeps": [],
+          "modules": [
+            "vue-sonner/nuxt"
+          ],
+          "files": [],
+          "css": [
+            {
+              "path": "vue-sonner/style.css",
+              "slot": "ui"
+            }
+          ]
         }
       ]
     },

@@ -1692,7 +1692,7 @@ function simulateInstalled(dir) {
     eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromOtherGroups], '模块数组');
     // 依赖去重排序：pinia 与 @pinia/nuxt 都由 pinia 选项提供，不能重复
     eq(a.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 只出现一次');
-    assert(order.length === 11, 'modules 组应有 11 个候选');
+    assert(order.length === 12, 'modules 组应有 12 个候选');
   });
 
   g.check('B7 工程开关与代码检查工具决定生成的脚本', async () => {
@@ -3728,6 +3728,84 @@ function simulateInstalled(dir) {
       allowExperimental: false,
     }).filter((item) => item.rule === 'spa-x-seo');
     eq(mutatedHits, [], '变异：when 改错后不该再命中 spa');
+  });
+
+  g.check('B44 Toast 候选：模块走子路径、样式只声明一次，且不许悄悄多推一份', async () => {
+    // 为什么要有这一条：`modules` 组不参与矩阵枚举，所以「装了但没注册 / 注册错入口」这类错法
+    // 跑 matrix 看不出来。vue-sonner 的坑在于**包名与模块名不是同一个字符串**：
+    //   exports['.']      → 库本体（toast / Toaster / useToast）
+    //   exports['./nuxt'] → 官方 Nuxt 模块（defineNuxtModule）
+    // 写成 modules: ['vue-sonner'] 会去安装库本体，defineNuxtModule 根本没跑 →
+    // `<Toaster>` 不注册、`$toast` 不注入，构建却一切正常。
+    //
+    // 第二个坑是样式来源重复：模块默认 `css: true`，在 setup 阶段把
+    // 'vue-sonner/style.css' 推进 nuxt.options.css，而 css 槽已经声明了同一份入口。
+    // 2026-12-05 在 /tmp 真产物里实测（element/vue-sonner 2.0.9 + nuxt 4.7）：
+    // 候选写 `vueSonner: { css: false }` 与完全不写 config 段，构建产物**逐字节相同**
+    // （同一个 entry-*.css 哈希、62 条 `[data-sonner-toast]` 规则）—— Nuxt 对 css 数组里
+    // 相同的字符串做了去重，所以「关掉模块注入」这件事没有收益，反而多一个会跟别的候选
+    // 抢 MODULE_OPTIONS 顶层键的 config 段（B13）。结论：零 config 段 + 一处 css 槽。
+    const modules = BY_KEY.get('modules').options;
+    const sonner = modules.find((o) => o.value === 'sonner');
+    assert(sonner, 'modules 组应有 sonner 候选');
+
+    const audit = (cand, plan) => {
+      const problems = [];
+      if (!(cand.deps ?? []).includes('vue-sonner')) problems.push('deps 缺 vue-sonner：产物要能 import { toast }');
+      if (!(cand.modules ?? []).includes('vue-sonner/nuxt')) {
+        problems.push('modules 缺 vue-sonner/nuxt：只装包不注册模块，<Toaster> 与 $toast 都不会出现');
+      }
+      if ((cand.modules ?? []).includes('vue-sonner')) problems.push('modules 不能写包名本体：那是库，不是 Nuxt 模块');
+      if ((cand.devDeps ?? []).length) problems.push('devDeps 该为空：模块与运行时是同一个包');
+      if ((cand.files ?? []).length) problems.push('不该生成文件（模块自带 addComponent / addPlugin）');
+      if (cand.config) problems.push('不该有 config 段：css 去重已由 Nuxt 完成，多一个顶层键只增加撞键（B13）');
+      const css = cand.css ?? [];
+      if (css.length !== 1) problems.push(`css 只该声明一处入口（实际 ${css.length} 处）`);
+      else {
+        if (css[0].path !== 'vue-sonner/style.css') problems.push('css 入口要指向 vue-sonner/style.css（库的 exports 里就是它）');
+        if (css[0].slot !== 'ui') problems.push('css 槽要是 ui：它是组件库样式，不能排到业务 main.css 之后');
+      }
+      if (!plan.modules.includes('vue-sonner/nuxt')) problems.push('plan.modules 里没有模块');
+      if (!plan.deps.includes('vue-sonner')) problems.push('plan.deps 里没有 vue-sonner');
+      if ((plan.cssEntries ?? []).filter((e) => String(e).includes('vue-sonner')).length !== 1) {
+        problems.push('计划的 css 入口里 vue-sonner 只该出现一次');
+      }
+      return problems;
+    };
+
+    const solo = ctxOf({ modules: ['sonner'], lintTools: [] }).plan;
+    eq(audit(sonner, solo), [], '候选字段与计划自洽');
+
+    // 多选组矩阵枚举不到，按选择构造：与另一个多选候选同勾时按**声明序**排，且不重复
+    const withForms = ctxOf({ modules: ['vee-validate', 'sonner'], lintTools: [] }).plan;
+    eq(withForms.modules, ['@vee-validate/nuxt', 'vue-sonner/nuxt'], '两个候选同选时模块按声明序');
+    eq(withForms.deps.filter((d) => d === 'vue-sonner').length, 1, 'vue-sonner 只出现一次');
+    eq(withForms.cssEntries.filter((e) => String(e).includes('vue-sonner')).length, 1, 'css 入口不重复');
+
+    // 变异对照一：把 modules 写成包名本体（最像「装了就行」的错法）
+    const wrongEntry = audit({ ...sonner, modules: ['vue-sonner'] }, solo);
+    assert(wrongEntry.some((p) => p.includes('modules 缺')), `变异：写包名本体必须被抓到（实际 ${JSON.stringify(wrongEntry)}）`);
+    // 变异对照二：顺手把模块自带的 css 注入也留一份声明（重复入口）
+    const doubleCss = audit({ ...sonner, css: [...sonner.css, { path: 'vue-sonner/style.css', slot: 'ui' }] }, solo);
+    assert(doubleCss.some((p) => p.includes('一处入口')), `变异：重复声明样式入口必须被抓到（实际 ${JSON.stringify(doubleCss)}）`);
+    // 变异对照三：顺手加一个 config 段（看起来更贴心，实际会抢顶层键）
+    const extraConfig = audit({ ...sonner, config: 'vueSonner: { css: false }' }, solo);
+    assert(extraConfig.some((p) => p.includes('config')), `变异：多写 config 段必须被抓到（实际 ${JSON.stringify(extraConfig)}）`);
+
+    // 走一遍真引擎：模块串必须原样落进 TEMPLATE:MODULES，且不许在 MODULE_OPTIONS 里多出一段
+    const dir = freshRepo('b44');
+    const { code, out } = await initRepo(dir, {
+      ui: 'none', modules: ['sonner'], engineering: [], lintTools: [], render: 'ssr',
+    });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const productConfig = readText(dir, 'nuxt.config.ts');
+    includes(productConfig, "'vue-sonner/nuxt'", '产物的 modules 区间里要有子路径模块名');
+    includes(productConfig, 'vue-sonner/style.css', '产物的 css 区间里要有样式入口');
+    const moduleOptions = productConfig.match(/>>> TEMPLATE:MODULE_OPTIONS\n([\s\S]*?)<<< TEMPLATE:MODULE_OPTIONS/)?.[1] ?? '';
+    assert(!moduleOptions.includes('vueSonner'), 'MODULE_OPTIONS 区间里不该有 vueSonner 段（候选零 config）');
+    const snapshot = JSON.parse(readText(dir, 'template.config.json'));
+    eq(snapshot.plan.deps, ['vue-sonner'], '计划里的运行时依赖只有 vue-sonner');
+    eq(snapshot.plan.devDeps, [], '计划里不该有 devDeps（模块与运行时同包）');
   });
 }
 

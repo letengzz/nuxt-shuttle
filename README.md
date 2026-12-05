@@ -435,6 +435,21 @@ node scripts/run-gates.mjs
   `pnpm typecheck` 退出码 0）；同选严格模式时由 warn 规则 `vee-validate-x-ts-strict` 提示。
   验证方式：`<Field name="email">` 在预渲染 HTML 里落成
   `<input type="email" name="email">`，说明校验链路在服务端就能跑，不需要浏览器 API。
+- **Toast 候选「装好了但没有挂载点」，用之前要自己加一行**：`vue-sonner` 的官方模块（`vue-sonner/nuxt`）
+  做三件事 —— 注册 `<Toaster>` / `<LazyToaster>` 组件、注入 `$toast`、把 `vue-sonner/style.css` 推进
+  `nuxt.options.css`。但它不会自己把 `<Toaster />` 塞进页面：模板的 `app/app.vue` 由所有产物共用，
+  无条件放一个 `<Toaster />` 会让**没选这个候选**的产物每个 SSR 请求都打一条
+  `Failed to resolve component: Toaster`（渲染不受影响，但日志里天天有），所以这一步留给用户，
+  放在 `app/app.vue` 或某个 layout 里一次即可，之后 `import { toast } from 'vue-sonner'` 调
+  `toast.success('已保存')`（`$toast` 是同一函数的注入形态）。
+  三点实测结论：① **模块名是子路径** `vue-sonner/nuxt`，包名本体是库（`toast` / `Toaster`）——
+  写成 `modules: ['vue-sonner']` 会「装了、构建也过」，但 `<Toaster>` 与 `$toast` 一个都不存在；
+  ② **样式只声明一处**：模块默认 `css: true` 会把同一条入口再推进 css 数组，而 Nuxt 对相同字符串
+  去重 —— 候选不写 `config` 段时与写 `vueSonner: { css: false }` 的构建产物逐字节相同
+  （同一个 entry CSS 哈希、62 条 `[data-sonner-toast]` 规则），所以多一个顶层键纯属风险（B13 撞键），
+  候选因此零 `config`；③ 组件是 **client-only 注册**，SSR 的 HTML 里看不到它的标记
+  （`<section aria-label="Notifications alt+T">` 只会出现在浏览器里），想静态验证就用
+  `@vue/server-renderer` 单独渲染一次 `Toaster`。B44 钉着「模块走子路径 + 样式只声明一次 + 零 config」。
 - **生产构建删日志这件事，默认配置其实做不到**：`nuxt-security` 的 `removeLoggers: true` 走的是
   `vite.esbuild.drop`，而 Vite 8 的默认压缩器是 oxc —— 两个选项同时存在时 oxc 生效、esbuild 被忽略
   （构建日志里那句 `Both esbuild and oxc options were set` 就是它）。实测：默认配置下
