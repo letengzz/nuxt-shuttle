@@ -307,11 +307,22 @@ node scripts/run-gates.mjs
 ## 环境要求
 
 - Node.js **>= 22.12**（Nuxt 4.6 要求）
-- pnpm **11.x**（也支持 npm / yarn；包管理器由仓库里的 lockfile 自动推断，**不是**向导里的一个选项 ——
+- pnpm **11.x** 或 npm（只认这两种；包管理器由仓库里的 lockfile 自动推断，**不是**向导里的一个选项 ——
   两把 lockfile 同时存在时引擎会直接报错，一把都没有时默认 pnpm）
+
+> **只认 `pnpm-lock.yaml` 与 `package-lock.json`**。仓库里只有 `yarn.lock` / `bun.lockb` 时
+> 会被当成「还没装过依赖」，按 pnpm 处理 —— 那不是「支持 yarn」，而是在一个 yarn 仓库里
+> 跑 `pnpm add`。要用 yarn / bun 请先自己把依赖装好、并把 `template.config.json` 里的
+> 依赖清单当作事实来源；引擎目前没有对应的安装分支（候选池里记着）。
+>
+> 另外，**引擎的收尾提示与 `verify` 的每条「补跑命令」都按推断出来的包管理器写**
+> （npm 仓库里给的是 `npm run verify` / `npm install -D ...`，不会印 `pnpm`）。
+> 这类文案是给人复制粘贴的，写死一个管理器等于让另一半用户跑一条跑不通的命令。
 
 > pnpm 11 起不再读取 `package.json` 的 `pnpm` 字段，`allowBuilds` 等配置写在
 > `pnpm-workspace.yaml`；`strictDepBuilds` 默认为真，需要跑安装脚本的包要显式允许。
+> npm 那边没有等价机制（npm 无条件执行依赖的安装脚本），产物里的 `pnpm-workspace.yaml`
+> 就只是一份没人读的配置 —— 它留着是为了让 marker 区间与「重跑引擎」保持幂等。
 
 ## 已知边界
 
