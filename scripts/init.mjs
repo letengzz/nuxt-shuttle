@@ -1148,6 +1148,32 @@ function styleCardHints(selection) {
 }
 
 /**
+ * 「选了这个工具，但它在产物里必然跑不过」的提示。
+ *
+ * 2026-12-05 实测（/tmp 真装依赖）：只勾 ESLint、不勾「TypeScript 严格模式」时，产物里
+ * **没有** `typescript` 这个包，而 `@nuxt/eslint-config` 用 `isPackageExists('typescript')`
+ * 决定要不要挂 TS 解析器 —— 没有就整块不生效，`.ts` 退回 espree，
+ * `app/stores/app.ts` 的第一个类型标注直接报 `Parsing error: Unexpected token :`，
+ * 而 `lint` 是 `pnpm gates` 的一条：新产物出生即门禁红。
+ *
+ * 根治办法是让 eslint 候选自带 `typescript`，但候选还写不了版本说明符（pins，待确认）：
+ * 现在 `pnpm add typescript` 落 7.x，typescript-eslint 8 会**启动即拒**，一样红。
+ * 所以在能力补齐之前，只能把「为什么红 + 怎么修」在收尾时说清。
+ */
+function lintToolchainHints(selection) {
+  const lint = new Set(Array.isArray(selection.lintTools) ? selection.lintTools : []);
+  const engineering = new Set(Array.isArray(selection.engineering) ? selection.engineering : []);
+  if (!lint.has('eslint') || engineering.has('ts-strict')) return [];
+  return [
+    '你勾了 ESLint 但没勾「TypeScript 严格模式」，产物里因此没有 `typescript` 包 —— '
+      + 'ESLint 的 TS 解析器要靠它才挂得上，所以 `pnpm lint` 会在 `app/stores/app.ts` 的第一个类型标注处'
+      + '报 `Parsing error: Unexpected token :`（`lint` 是 `pnpm gates` 的一条）。'
+      + '修法：产物里跑一次 `pnpm add -D typescript@^5.9.0`（别装默认版本 —— 现在会落 7.x，'
+      + 'typescript-eslint 8 启动即拒，症状换一种但照样红）。',
+  ];
+}
+
+/**
  * 把 pnpm 的 `ERR_PNPM_IGNORED_BUILDS` 翻译成「该往哪写一行」。
  *
  * 为什么值得单独一段代码：这条错误的原文只有两行 —— 包名列表，加一句
@@ -1776,7 +1802,9 @@ async function runInit(root, args, out) {
   // 否则他下一次敲 `pnpm lint` / `pnpm format:check` 会以为初始化把自己弄坏了。
   // 只在整体成功时才说：失败路径上多一句话只会淹没真正的错误。
   if (ok) {
-    for (const hint of styleCardHints(plan.selection)) out.emit({ type: 'note', message: hint });
+    for (const hint of [...styleCardHints(plan.selection), ...lintToolchainHints(plan.selection)]) {
+      out.emit({ type: 'note', message: hint });
+    }
   }
 
   if (failures.length) {
@@ -1909,4 +1937,5 @@ export const internals = {
   runRollback,
   // 「格式规则卡与基线源码写法不一致」的收尾提示（纯函数，自测直接喂选择）
   styleCardHints,
+  lintToolchainHints,
 };

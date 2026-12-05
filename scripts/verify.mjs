@@ -132,6 +132,45 @@ function latestSnapshotDir(root) {
 }
 
 /**
+ * 把「已知的版本漂移」翻译成一句能直接照做的解法。
+ *
+ * 为什么要有它：第 12 项是**每个默认产物**都会走到的一项（`ts-strict` 是默认勾选），
+ * 而它失败时吐出来的是一段 node 堆栈 —— 用户读到的是 `ERR_PACKAGE_PATH_NOT_EXPORTED`
+ * 或 `typescript-eslint does not support TS 7.0`，从中看不出「typescript 装到 7.x 了」。
+ * 2026-12-05 在真产物里实测（同一版本组合）：`pnpm add -D typescript` 现在落 7.0.2，
+ * `vue-tsc@3.3` 仍按 `typescript/lib/*` 的深层路径加载（TS 7 改成了 exports 映射）→ 第 12 项红；
+ * 同一份依赖下 `pnpm lint` 也在**启动阶段**就抛 `typescript-eslint does not support TS 7.0`。
+ * 两者同源，解法都是把 typescript 钉回 5.9。
+ *
+ * 只做「事后解读」：不改变 ok / skip 语义，也**不**替用户改 package.json ——
+ * 让候选能声明版本说明符（pins）是引擎能力，仍待确认。
+ */
+export function typecheckDriftHint(tail) {
+  const text = typeof tail === 'string' ? tail : '';
+  if (/ERR_PACKAGE_PATH_NOT_EXPORTED/.test(text) && /vue-tsc|typescript[\\/]lib/.test(text)) {
+    return '已知版本漂移：typescript 装到了 7.x，而 vue-tsc 3.x 仍按 typescript/lib/* 深层路径加载（TS 7 改成了 exports 映射）。临时解法：pnpm add -D typescript@^5.9.0';
+  }
+  if (/typescript-eslint does not support TS/.test(text)) {
+    return '已知版本漂移：typescript 装到了 7.x，typescript-eslint 8 启动即拒。临时解法：pnpm add -D typescript@^5.9.0';
+  }
+  return null;
+}
+
+/**
+ * 第 12 项失败时的可读说明。
+ *
+ * 认得出来的漂移就**只印解法**（堆栈对用户没有信息量，留着反而把解法挤到行尾）；
+ * 认不出来的失败照旧保留最后几行输出 —— 那才是排查真问题的入口。
+ */
+export function formatTypecheckFailure({ label, reason, tailLines }) {
+  const lines = Array.isArray(tailLines) ? tailLines : [];
+  const hint = typecheckDriftHint(lines.join(' | '));
+  if (hint) return `${label} ${reason} · ${hint}`;
+  const tail = lines.slice(-6).join(' | ');
+  return `${label} ${reason}${tail ? ` → ${tail}` : ''}`;
+}
+
+/**
  * 第 12 项要跑的命令。
  *
  * 有 `typecheck` 脚本就跑它（那是用户视角下「类型检查」的正式入口）；
@@ -564,8 +603,7 @@ async function checkTypecheck(ctx) {
     : result.spawnError
       ? `无法启动：${result.spawnError}`
       : `退出码 ${result.code}`;
-  const tail = result.tail.slice(-6).join(' | ');
-  return { ok: false, detail: `${label} ${reason}${tail ? ` → ${tail}` : ''}` };
+  return { ok: false, detail: formatTypecheckFailure({ label, reason, tailLines: result.tail }) };
 }
 
 const CHECKS = [
@@ -800,4 +838,6 @@ export const internals = {
   WIZARD_ONLY_DEPS,
   HANDWRITTEN_ANCHORS,
   latestSnapshotDir,
+  typecheckDriftHint,
+  formatTypecheckFailure,
 };
