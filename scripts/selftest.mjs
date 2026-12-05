@@ -163,6 +163,21 @@ function freshRepo(label) {
   return makeRepo(join(RUN_DIR, label), TEMPLATE_ROOT);
 }
 
+/**
+ * 一份「用 npm 管依赖」的仓库副本。
+ *
+ * 包管理器不是选项、由 lockfile 推断（plan.mjs 的 pickLockfile），所以「把仓库拨到
+ * npm 路径」只有这一个办法：删掉 pnpm-lock.yaml、放一份 package-lock.json。
+ * 锁文件内容不参与初始化（`--skip-install` 下引擎根本不解析它），合法 JSON 即可 ——
+ * 这里要验的是**文案与命令**跟着管理器走，不是 npm 的解析行为。
+ */
+function freshNpmRepo(label) {
+  const dir = freshRepo(label);
+  unlinkSync(join(dir, 'pnpm-lock.yaml'));
+  writeText(dir, 'package-lock.json', `${JSON.stringify({ name: 'npm-product', lockfileVersion: 3, requires: true, packages: {} }, null, 2)}\n`);
+  return dir;
+}
+
 /** 只有主用例复用一个仓库：它只读不写 */
 const SHARED_REPO = freshRepo('shared');
 
@@ -585,7 +600,9 @@ function simulateInstalled(dir) {
     // `--skip-install` 这条路径此前是漏的：第 11 项跳过了，没人置 depsMissing，第 12 项于是照跑。
     const verify = readFileSync(join(TEMPLATE_ROOT, 'scripts/verify.mjs'), 'utf8');
     assert(
-      /if \(ctx\.skipInstall\) \{[\s\S]{0,900}?ctx\.depsMissing = true;[\s\S]{0,200}?return \{ skip: true, detail: '--skip-install/
+      // detail 的写法不锁死：它是普通字符串还是模板串（补跑命令按 lockfile 拼，B45）都行，
+      // 要钉的是「skip 分支先置 depsMissing」这个因果。
+      /if \(ctx\.skipInstall\) \{[\s\S]{0,900}?ctx\.depsMissing = true;[\s\S]{0,400}?detail: [`']--skip-install/
         .test(verify),
       '第 11 项因 --skip-install 跳过时也必须置 depsMissing，否则第 12 项会跑 nuxt prepare 并报 NUXT_B8017',
     );
@@ -3608,7 +3625,7 @@ function simulateInstalled(dir) {
     eq(likely.length, 1, '勾了 eslint 但没勾 ts-strict 时要有且只有一条提示');
     includes(likely[0], 'typescript@^5.9.0', '要给能直接跑的命令');
     includes(likely[0], 'Parsing error', '要点名真实报错，用户才能和自己看到的对上号');
-    includes(likely[0], 'pnpm gates', '要说明它连带让门禁红（lint 是 gates 的一条）');
+    includes(likely[0], 'pnpm run gates', '要说明它连带让门禁红（lint 是 gates 的一条）');
     includes(likely[0], '别装默认版本', '必须提醒「别直接 pnpm add typescript」—— 默认落 7.x，一样红');
 
     // 不该提示的组合：勾了严格模式（自带 typescript）/ 根本没勾 ESLint
@@ -3806,6 +3823,67 @@ function simulateInstalled(dir) {
     const snapshot = JSON.parse(readText(dir, 'template.config.json'));
     eq(snapshot.plan.deps, ['vue-sonner'], '计划里的运行时依赖只有 vue-sonner');
     eq(snapshot.plan.devDeps, [], '计划里不该有 devDeps（模块与运行时同包）');
+  });
+
+  g.check('B45 收尾提示与校验文案里的命令必须跟着包管理器走（npm 产物不能说 pnpm）', async () => {
+    // 为什么要有这一条：这些提示是给用户**复制粘贴**的。2026-12-05 实测（/tmp 的 npm 产物：
+    // 删掉 pnpm-lock.yaml、放一份 package-lock.json 后 `init --skip-install`）：
+    //   · 收尾提示印的是「产物里跑一次 `pnpm add -D typescript@^5.9.0`」；
+    //   · verify 第 11 项 SKIP 印的是「装完再跑一次 `pnpm verify`」。
+    // 那个仓库里没有 pnpm-lock.yaml：照抄的两种结局，要么 command not found，
+    // 要么机器上恰好有全局 pnpm，在没有 workspace 的目录里凭空建出一份装错位置的依赖。
+    // 现有断言都在 pnpm 上下文里跑，所以这类「写死管理器」只有换一台机器 / 换一种 lockfile 才暴露。
+    const hints = engineInternals.lintToolchainHints;
+    const style = engineInternals.styleCardHints;
+    const sel = { lintTools: ['eslint'], engineering: [] };
+
+    // ① 纯函数：两个分支各出一份，互不串味；不传 lockfile 时行为与以前一致（pnpm）
+    const npmHint = hints(sel, 'npm');
+    includes(npmHint[0], 'npm run lint', 'npm 分支要能跑 npm run lint');
+    includes(npmHint[0], 'npm install -D typescript@^5.9.0', 'npm 分支的补装命令');
+    assert(!npmHint[0].includes('pnpm'), `npm 分支里不该出现 pnpm：${npmHint[0]}`);
+    const pnpmHint = hints(sel, 'pnpm');
+    includes(pnpmHint[0], 'pnpm run lint', 'pnpm 分支照旧');
+    includes(pnpmHint[0], 'pnpm add -D typescript@^5.9.0', 'pnpm 分支的补装命令');
+    eq(hints(sel), pnpmHint, '不传第二个参数时按 pnpm 出（老调用点不该被改动影响）');
+
+    const styleNpm = style({ lintTools: ['eslint'], preprocessor: 'none', eslintIndent: '4' }, 'npm');
+    eq(styleNpm.length, 1, '格式规则卡在 npm 下也要有一条提示');
+    includes(styleNpm[0], 'npm run lint:fix', '格式规则卡的出路也要跟着管理器');
+    assert(!styleNpm[0].includes('pnpm'), `npm 分支的格式提示里不该出现 pnpm：${styleNpm[0]}`);
+
+    // ② 真引擎：npm 仓库跑一次初始化，收尾输出里那条提示必须是 npm 版本
+    const dir = freshNpmRepo('b45');
+    const { code, out } = await initRepo(dir, {
+      ui: 'none', modules: [], engineering: ['test'], lintTools: ['eslint'], render: 'ssr',
+    });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const notes = out.text('note');
+    includes(notes, 'npm install -D typescript@^5.9.0', '收尾提示要给 npm 的补装命令');
+    assert(!/pnpm (add|run|install)/.test(notes), `npm 产物的收尾不该出现 pnpm 命令：${notes}`);
+    // 旁证：产物确实是 npm 路径（下面第 11 项据此出命令）
+    eq(JSON.parse(readText(dir, 'template.config.json')).plan.lockfile, 'npm', '这份产物应该按 npm 记账');
+
+    // ③ 校验文案：第 11 项因 --skip-install 跳过时，「补跑」命令同理
+    const { out: vout, promise } = verifyRepo(dir);
+    eq(await promise, 0, `verify 退出码（${vout.text('error')}）`);
+    const vtext = vout.text();
+    includes(vtext, 'SKIP 11', '第 11 项应跳过（--skip-install）');
+    includes(vtext, 'npm run verify', '补跑命令要按产物自己的包管理器写');
+    assert(!vtext.includes('pnpm verify'), `npm 产物里不该出现 pnpm verify：${vtext}`);
+
+    // ④ 第 12 项的漂移解法同理（纯函数，避免为了测一句文案真去装一遍依赖）
+    const drift = verifyInternals.typecheckDriftHint;
+    includes(drift('Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: typescript/lib/tsc.js', 'npm'), 'npm install -D typescript@^5.9.0', 'npm 下的漂移解法');
+    includes(drift('Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: typescript/lib/tsc.js'), 'pnpm add -D typescript@^5.9.0', '默认（pnpm）下的漂移解法');
+
+    // ⑤ 变异对照：把管理器固定成 pnpm，上面三处必须被抓住。
+    //    注意用 \b 而不是 includes('npm ...')：`pnpm` 里就藏着 `npm`（p+npm），
+    //    裸子串会把自己写的 pnpm 当成 npm 命中 —— 这类「断言自己被自己满足」最容易假绿。
+    const hardened = hints(sel, 'pnpm').join('\n');
+    assert(!/\bnpm (run|add|install)/.test(hardened), '变异：固定成 pnpm 时不该出现 npm 命令（说明断言真的在比字符串）');
+    const mutated = style({ lintTools: ['eslint'], preprocessor: 'none', eslintIndent: '4' }, 'pnpm')[0];
+    assert(!/\bnpm run/.test(mutated), '变异：同上，格式提示也真的按参数走');
   });
 }
 

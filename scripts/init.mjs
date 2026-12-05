@@ -40,6 +40,7 @@ import { dirname, relative, resolve, sep } from 'node:path';
 
 import { BASELINE_TARGETS, baselineTemplatePath, generatedTemplatePath } from '../shared/wizard/baseline.mjs';
 import {
+  addDevCommand,
   assertShape,
   buildPlan,
   describeSelection,
@@ -47,6 +48,7 @@ import {
   installSteps,
   normalizeSelection,
   pickLockfile,
+  scriptCommand,
   validateSelection,
 } from '../shared/wizard/plan.mjs';
 import {
@@ -1096,10 +1098,13 @@ function indentLabel(value) {
   return value === 'tab' ? 'Tab' : `${value} 空格`;
 }
 
-function styleCardHints(selection) {
+function styleCardHints(selection, lockfile = 'pnpm') {
   const lint = new Set(Array.isArray(selection.lintTools) ? selection.lintTools : []);
   const hints = [];
   const pre = selection.preprocessor;
+  // 提示里出现的命令必须能被**复制执行**，所以走 scriptCommand 而不是写死 pnpm：
+  // npm 产物没有 pnpm-lock.yaml，`pnpm lint:fix` 在那边根本跑不起来（B45 钉着）。
+  const run = (script) => scriptCommand(lockfile, script);
 
   // ① ESLint 管格式的那条路径：只勾 ESLint（或什么都没勾但 ESLint 在）且没开 Prettier。
   //    开了 Prettier 时这三条规则根本不会生成（见 sections.mjs 的 eslintStyleRules）。
@@ -1112,8 +1117,8 @@ function styleCardHints(selection) {
     if (deviated.length) {
       hints.push(
         `ESLint 的格式规则选了「${deviated.join(' · ')}」，而产物里的基线源码是默认写法（2 空格 · 单引号 · 分号）`
-        + ' —— 这是「规则变了、源码没变」，不是代码有问题。先跑一次 `pnpm run lint:fix` 让两边对齐，'
-        + '`pnpm lint` 才会有意义（它是 `pnpm gates` 的一条）。',
+        + ` —— 这是「规则变了、源码没变」，不是代码有问题。先跑一次 \`${run('lint:fix')}\` 让两边对齐，`
+        + `\`${run('lint')}\` 才会有意义（它是 \`${run('gates')}\` 的一条）。`,
       );
     }
   }
@@ -1129,7 +1134,7 @@ function styleCardHints(selection) {
     if (deviated.length) {
       hints.push(
         `Prettier 的格式规则选了「${deviated.join(' · ')}」，而基线源码是默认写法（2 空格 · 单引号 · 分号 · 行宽 100）`
-        + ' —— 刚生成的产物跑 `pnpm run format:check` 会整份报红。先跑一次 `pnpm run format` 把基线按你的规则重排，'
+        + ` —— 刚生成的产物跑 \`${run('format:check')}\` 会整份报红。先跑一次 \`${run('format')}\` 把基线按你的规则重排，`
         + '之后再检查才是干净基线。',
       );
     }
@@ -1140,7 +1145,7 @@ function styleCardHints(selection) {
   if (stylelintOn && (selection.stylelintIndent ?? '2') !== '2') {
     hints.push(
       `Stylelint 的缩进选了「${indentLabel(selection.stylelintIndent)}」，而 tokens / base.css 是 2 空格写法`
-      + ' —— `pnpm run lint:style` 会对既有样式逐行报缩进。先跑一次 `pnpm run lint:style:fix`。',
+      + ` —— \`${run('lint:style')}\` 会对既有样式逐行报缩进。先跑一次 \`${run('lint:style:fix')}\`。`,
     );
   }
 
@@ -1160,15 +1165,15 @@ function styleCardHints(selection) {
  * 现在 `pnpm add typescript` 落 7.x，typescript-eslint 8 会**启动即拒**，一样红。
  * 所以在能力补齐之前，只能把「为什么红 + 怎么修」在收尾时说清。
  */
-function lintToolchainHints(selection) {
+function lintToolchainHints(selection, lockfile = 'pnpm') {
   const lint = new Set(Array.isArray(selection.lintTools) ? selection.lintTools : []);
   const engineering = new Set(Array.isArray(selection.engineering) ? selection.engineering : []);
   if (!lint.has('eslint') || engineering.has('ts-strict')) return [];
   return [
     '你勾了 ESLint 但没勾「TypeScript 严格模式」，产物里因此没有 `typescript` 包 —— '
-      + 'ESLint 的 TS 解析器要靠它才挂得上，所以 `pnpm lint` 会在 `app/stores/app.ts` 的第一个类型标注处'
-      + '报 `Parsing error: Unexpected token :`（`lint` 是 `pnpm gates` 的一条）。'
-      + '修法：产物里跑一次 `pnpm add -D typescript@^5.9.0`（别装默认版本 —— 现在会落 7.x，'
+      + `ESLint 的 TS 解析器要靠它才挂得上，所以 \`${scriptCommand(lockfile, 'lint')}\` 会在 \`app/stores/app.ts\` 的第一个类型标注处`
+      + `报 \`Parsing error: Unexpected token :\`（\`lint\` 是 \`${scriptCommand(lockfile, 'gates')}\` 的一条）。`
+      + `修法：产物里跑一次 \`${addDevCommand(lockfile, 'typescript@^5.9.0')}\`（别装默认版本 —— 现在会落 7.x，`
       + 'typescript-eslint 8 启动即拒，症状换一种但照样红）。',
   ];
 }
@@ -1327,7 +1332,7 @@ async function installStage(root, plan, out, failures, backupDir) {
       failures.push(`切换包管理器失败：无法把 ${owner} 建立的 node_modules 挪开（${err.message}）`);
       out.emit({
         type: 'note',
-        message: `${plan.lockfile} 不能在 ${owner} 建的符号链接树上安装（npm/cli#9459）。目录多半还被 dev 服务占着：关掉 pnpm dev，把本次选择存成 JSON 后用命令行重跑（node scripts/init.mjs --selection <选择文件>，用法见 README）；或先手工把 node_modules 移走再重试。`,
+        message: `${plan.lockfile} 不能在 ${owner} 建的符号链接树上安装（npm/cli#9459）。目录多半还被 dev 服务占着：关掉 \`${scriptCommand(owner, 'dev')}\`，把本次选择存成 JSON 后用命令行重跑（node scripts/init.mjs --selection <选择文件>，用法见 README）；或先手工把 node_modules 移走再重试。`,
       });
       return;
     }
@@ -1799,10 +1804,14 @@ async function runInit(root, args, out) {
   for (const failure of failures) out.emit({ type: 'error', stage: 'init', message: failure });
 
   // 规则卡改了值、基线源码还是默认写法 —— 这条落差必须在用户还看着收尾输出时说，
-  // 否则他下一次敲 `pnpm lint` / `pnpm format:check` 会以为初始化把自己弄坏了。
+  // 否则他下一次敲 `lint` / `format:check` 会以为初始化把自己弄坏了。
   // 只在整体成功时才说：失败路径上多一句话只会淹没真正的错误。
+  // 提示里的命令按 plan.lockfile 出（npm 产物里不能说 pnpm —— B45 钉着）。
   if (ok) {
-    for (const hint of [...styleCardHints(plan.selection), ...lintToolchainHints(plan.selection)]) {
+    for (const hint of [
+      ...styleCardHints(plan.selection, plan.lockfile),
+      ...lintToolchainHints(plan.selection, plan.lockfile),
+    ]) {
       out.emit({ type: 'note', message: hint });
     }
   }

@@ -366,6 +366,30 @@ export function managerBin(plan) {
 }
 
 /**
+ * 在产物里跑一条 package.json 脚本：`pnpm run lint` / `npm run lint`。
+ * 两边都显式写 `run`：pnpm 允许省略，但省略后的形态与 npm 不成对称，
+ * 提示句子里混着 `pnpm lint` 与 `npm run lint` 只会让人以为两者语义不同。
+ *
+ * 收尾提示、校验文案、README 里所有「你去跑一下 X」都要从这里取。
+ * 这些句子是给人**复制粘贴**的：npm 产物里印一句 `pnpm lint`，用户复制过去
+ * 要么 command not found，要么（更糟）机器上恰好有个全局 pnpm，在一个没有
+ * pnpm-lock.yaml 的目录里凭空建出一份装错位置的依赖。
+ */
+export function scriptCommand(lockfile, script) {
+  return `${lockfile === 'npm' ? 'npm' : 'pnpm'} run ${script}`;
+}
+
+/**
+ * 补一个开发依赖：`pnpm add -D x` / `npm install -D x`。
+ *
+ * 与 `installSteps` 里的 `npm install --save-dev` 等价（`-D` 是同一个选项的短写），
+ * 短写只是为了在提示句子里读得下去。版本说明符原样带上（`typescript@^5.9.0`）。
+ */
+export function addDevCommand(lockfile, spec) {
+  return lockfile === 'npm' ? `npm install -D ${spec}` : `pnpm add -D ${spec}`;
+}
+
+/**
  * 安装阶段的步骤清单 —— 纯函数。
  *
  * 三条判据都在这里，且都与网络无关，因此可以被自测直接断言：

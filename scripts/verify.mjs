@@ -29,7 +29,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { BASELINE_TARGETS } from '../shared/wizard/baseline.mjs';
-import { buildPlanFromPicked, installCommands } from '../shared/wizard/plan.mjs';
+import { addDevCommand, buildPlanFromPicked, installCommands, scriptCommand } from '../shared/wizard/plan.mjs';
 import {
   FILE_SECTION_KEYS,
   MARKER_FILES,
@@ -144,14 +144,18 @@ function latestSnapshotDir(root) {
  *
  * 只做「事后解读」：不改变 ok / skip 语义，也**不**替用户改 package.json ——
  * 让候选能声明版本说明符（pins）是引擎能力，仍待确认。
+ *
+ * @param tail      失败输出（尾部若干行拼起来）
+ * @param lockfile  产物用的包管理器：解法是给人复制执行的，npm 产物里印 `pnpm add` 跑不通
  */
-export function typecheckDriftHint(tail) {
+export function typecheckDriftHint(tail, lockfile = 'pnpm') {
   const text = typeof tail === 'string' ? tail : '';
+  const fix = addDevCommand(lockfile, 'typescript@^5.9.0');
   if (/ERR_PACKAGE_PATH_NOT_EXPORTED/.test(text) && /vue-tsc|typescript[\\/]lib/.test(text)) {
-    return '已知版本漂移：typescript 装到了 7.x，而 vue-tsc 3.x 仍按 typescript/lib/* 深层路径加载（TS 7 改成了 exports 映射）。临时解法：pnpm add -D typescript@^5.9.0';
+    return `已知版本漂移：typescript 装到了 7.x，而 vue-tsc 3.x 仍按 typescript/lib/* 深层路径加载（TS 7 改成了 exports 映射）。临时解法：${fix}`;
   }
   if (/typescript-eslint does not support TS/.test(text)) {
-    return '已知版本漂移：typescript 装到了 7.x，typescript-eslint 8 启动即拒。临时解法：pnpm add -D typescript@^5.9.0';
+    return `已知版本漂移：typescript 装到了 7.x，typescript-eslint 8 启动即拒。临时解法：${fix}`;
   }
   return null;
 }
@@ -162,9 +166,9 @@ export function typecheckDriftHint(tail) {
  * 认得出来的漂移就**只印解法**（堆栈对用户没有信息量，留着反而把解法挤到行尾）；
  * 认不出来的失败照旧保留最后几行输出 —— 那才是排查真问题的入口。
  */
-export function formatTypecheckFailure({ label, reason, tailLines }) {
+export function formatTypecheckFailure({ label, reason, tailLines, lockfile = 'pnpm' }) {
   const lines = Array.isArray(tailLines) ? tailLines : [];
-  const hint = typecheckDriftHint(lines.join(' | '));
+  const hint = typecheckDriftHint(lines.join(' | '), lockfile);
   if (hint) return `${label} ${reason} · ${hint}`;
   const tail = lines.slice(-6).join(' | ');
   return `${label} ${reason}${tail ? ` → ${tail}` : ''}`;
@@ -534,7 +538,11 @@ function checkInstalled(ctx) {
     // 这里只把 depsMissing 置上、不额外改第 12 项：两条路径（跳安装 / 装了但没装齐）
     // 的处置本来就该一样，多一个判据就多一处会漂移的地方。
     ctx.depsMissing = true;
-    return { skip: true, detail: '--skip-install：没有跑安装阶段，装完再跑一次 `pnpm verify`' };
+    // 补跑命令按产物自己的包管理器写：npm 产物里印 `pnpm verify` 是跑不通的（B45 钉着）。
+    return {
+      skip: true,
+      detail: `--skip-install：没有跑安装阶段，装完再跑一次 \`${scriptCommand(ctx.plan?.lockfile ?? 'pnpm', 'verify')}\``,
+    };
   }
 
   const deps = ctx.pkg?.dependencies ?? {};
@@ -603,7 +611,7 @@ async function checkTypecheck(ctx) {
     : result.spawnError
       ? `无法启动：${result.spawnError}`
       : `退出码 ${result.code}`;
-  return { ok: false, detail: formatTypecheckFailure({ label, reason, tailLines: result.tail }) };
+  return { ok: false, detail: formatTypecheckFailure({ label, reason, tailLines: result.tail, lockfile: ctx.plan?.lockfile ?? 'pnpm' }) };
 }
 
 const CHECKS = [
