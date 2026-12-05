@@ -3632,6 +3632,103 @@ function simulateInstalled(dir) {
     eq(strict.code, 0, '勾了严格模式的初始化退出码');
     assert(!strict.out.text('note').includes('typescript@^5.9.0'), '变异：勾上严格模式后不该再提示');
   });
+
+  g.check('B42 预处理器必须带一个没有平台地板的编译器（Sass 走 dart-sass，不用 sass-embedded）', async () => {
+    // 实测背景（2026-12-05，本机 macOS 13）：`sass` 候选原先把 `sass-embedded` 写成 devDep。
+    // 它能**安装成功**，但内置的原生二进制要求 macOS 14 / glibc 2.28 以上：
+    //   node -e "require('sass-embedded').compileString('a{color:red}')"
+    //   → VM initialization failed: Current Mac OS X version 13.0 is lower than minimum supported version 14.0
+    // 而 Vite 只在真正编译 CSS 时才触达它，于是用户看到的是
+    //   [plugin vite:css] app/assets/styles/tokens.scss
+    //   Error: [sass] Dispatcher closed before compilation completed
+    // `pnpm build` 退 1 —— 既不是 Sass 语法错，也不是依赖没装，用户无从下手。
+    // 换成纯 JS 的 dart-sass（包名就是 `sass`）之后，同一台机器上 `pnpm install` + `pnpm build` 全绿
+    // （实测 14.2s 完成，含 UnoCSS / element-plus / security / pwa / seo），代价只是 CSS 编译慢一点。
+    // 所以「预处理器候选声明哪个编译器」不是随便写的字段，它是产物能不能在这台机器上构建的决定因素。
+    const FLOORED = new Set(['sass-embedded']); // 已知带原生二进制 / 平台地板的编译器
+    const audit = (groups) => {
+      const offenders = [];
+      for (const group of groups) {
+        for (const item of group.options) {
+          for (const dep of [...(item.deps ?? []), ...(item.devDeps ?? [])]) {
+            const name = String(dep).replace(/@[^@/]*$/, '');
+            if (FLOORED.has(name)) offenders.push(`${item.value}: ${dep}`);
+          }
+        }
+      }
+      return offenders;
+    };
+
+    eq(audit(OPTIONS.groups), [], '没有候选把带平台地板的编译器列为依赖');
+
+    // 正向：sass 候选必须真的声明 dart-sass —— 否则「选了 Sass 却没有编译器」会被引擎静默放过
+    const sass = BY_KEY.get('preprocessor').options.find((item) => item.value === 'sass');
+    assert(sass.devDeps.includes('sass'), 'sass 候选的 devDeps 要含 sass（dart-sass）');
+    includes(sass.note, 'dart-sass', 'note 要让用户知道装的是哪个实现（换回 sass-embedded 的人得知道代价）');
+
+    // 计划层：候选字段写对了却没收进 plan 是最容易犯的错
+    const plan = ctxOf({ preprocessor: 'sass' }).plan;
+    assert(plan.devDeps.includes('sass'), '计划的 devDeps 要含 sass');
+    assert(!plan.devDeps.includes('sass-embedded'), '计划里不该出现 sass-embedded');
+
+    // 变异对照：把 sass 换回 sass-embedded，audit 必须报出来（判据真的在看这个字段）
+    const mutated = OPTIONS.groups.map((group) => {
+      if (group.key !== 'preprocessor') return group;
+      return {
+        ...group,
+        options: group.options.map((item) => {
+          if (item.value !== 'sass') return item;
+          return { ...item, devDeps: item.devDeps.map((dep) => (dep === 'sass' ? 'sass-embedded' : dep)) };
+        }),
+      };
+    });
+    eq(audit(mutated), ['sass: sass-embedded'], '变异：换回 sass-embedded 必须被抓到');
+  });
+
+  g.check('B43 「SEO 套件 + SPA」的提示必须说清哪一块真的还在工作', async () => {
+    // 实测背景（2026-12-05 /tmp 真产物：element-plus + sass + unocss + spa + seo/security/pwa/device…）：
+    // `pnpm dev` 启动日志里同时出现三条警告，全部来自「SSR 被关掉」：
+    //   [@nuxtjs/og-image]  WARN  Nuxt OG Image is enabled but SSR is disabled.
+    //   [nuxt-schema-org]   WARN  You are using Schema.org with SSR disabled. This is not recommended, …
+    //   [nuxt-seo-utils]    WARN  Rendering configuration issues: SSR is disabled for indexable pages matching /**
+    // 而 robots.txt / sitemap_index.xml / __sitemap__/ 仍然照常工作（Nitro 路由，`pnpm generate` 也落盘），
+    // `pnpm generate` 的 .output/public 里却没有 llms.txt / index.md（它们需要预渲染出来的正文）。
+    // 这条规则原本写着「sitemap、结构化数据仍然有效」—— 后半句与实测相反（结构化数据只在 hydration
+    // 之后进 DOM，模块自己都在警告），正是这一轮要修掉的：规则的文案会直接变成用户的预期。
+    const hits = (raw) => validateSelection(OPTIONS, normalizeSelection(OPTIONS, raw), { allowExperimental: false });
+    const hitOf = (raw) => hits(raw).filter((item) => item.rule === 'spa-x-seo');
+
+    eq(hitOf({ modules: ['seo'], render: 'spa' }).length, 1, 'seo + spa 要命中且只命中一次');
+    eq(hitOf({ modules: ['seo'], render: 'ssr' }), [], 'seo + ssr 不该命中');
+    eq(hitOf({ modules: ['seo'], render: 'ssg' }), [], 'seo + ssg 不该命中（预渲染有真实 HTML）');
+    eq(hitOf({ modules: ['seo'], render: 'hybrid' }), [], 'seo + hybrid 走的是 seo-x-hybrid，不该重复命中');
+    eq(hitOf({ render: 'spa' }), [], '没勾 seo 时不该命中');
+    // 同一对组合不许有第二条规则在说同一件事（本轮差点重复添加一条 when 完全相同的 seo-x-spa）
+    const sameWhen = OPTIONS.rules.filter(
+      (item) => JSON.stringify(item.when) === JSON.stringify({ render: 'spa', modules: ['seo'] }),
+    );
+    eq(sameWhen.map((item) => item.id), ['spa-x-seo'], 'spa × seo 只能有一条规则');
+
+    const rule = OPTIONS.rules.find((item) => item.id === 'spa-x-seo');
+    eq(rule.level, 'warn', 'spa-x-seo 的级别');
+    // 文案必须点名用户真的会在日志里看到的那几句，否则他没法把提示和自己看到的东西对上号
+    includes(rule.message, 'Schema.org with SSR disabled', '要引用 schema-org 的真实警告');
+    includes(rule.message, 'Nuxt OG Image is enabled but SSR is disabled', '要引用 og-image 的真实警告');
+    includes(rule.message, 'indexable pages matching', '要引用 seo-utils 的真实警告');
+    includes(rule.message, 'robots.txt', '要说清哪一块仍然可用，避免用户误以为整套 SEO 失效');
+    includes(rule.message, 'llms.txt', '要点明静态导出缺的是哪类文件');
+    assert(!rule.message.includes('结构化数据）仍然有效'), '不许再声称结构化数据仍然有效（实测空转）');
+
+    // 变异对照：把 when 的 render 改成 ssg —— 上面的正向断言必须立刻红
+    const mutated = {
+      ...OPTIONS,
+      rules: OPTIONS.rules.map((item) => (item.id === 'spa-x-seo' ? { ...item, when: { ...item.when, render: 'ssg' } } : item)),
+    };
+    const mutatedHits = validateSelection(mutated, normalizeSelection(mutated, { modules: ['seo'], render: 'spa' }), {
+      allowExperimental: false,
+    }).filter((item) => item.rule === 'spa-x-seo');
+    eq(mutatedHits, [], '变异：when 改错后不该再命中 spa');
+  });
 }
 
 /* ================================================================== *
