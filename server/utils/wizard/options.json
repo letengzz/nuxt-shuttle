@@ -222,10 +222,10 @@
           "value": "sass",
           "label": "Sass",
           "desc": "生态最好，Vuetify / Tailwind 都原生兼容",
-          "note": "sass-embedded（比 sass 快）+ stylelint-config-standard-scss + @stylistic/stylelint-plugin",
+          "note": "sass（dart-sass，纯 JS 无平台门槛）+ stylelint-config-standard-scss + @stylistic/stylelint-plugin",
           "deps": [],
           "devDeps": [
-            "sass-embedded",
+            "sass",
             "stylelint",
             "stylelint-config-standard",
             "stylelint-config-standard-scss",
@@ -1099,7 +1099,7 @@
           "seo"
         ]
       },
-      "message": "SPA 模式下首屏 HTML 里没有内容，SEO 套件能做的（sitemap、结构化数据）仍然有效，但「让爬虫读到正文」这一条做不到。出路：把渲染模式改为 SSR 或混合（首页预渲染），或者把 SEO 模块去掉、接受它只在分享卡片层面起作用。"
+      "message": "SPA 模式下服务端只发一个空壳 HTML，SEO 套件里真正还会工作的只剩 robots.txt 与 sitemap（Nitro 路由，`pnpm generate` 也会落成静态文件）；结构化数据与 OG 图是空转的，启动日志里各留一行：`[nuxt-schema-org] WARN You are using Schema.org with SSR disabled … adds extra page weight`（结构化数据要等 hydration 才进 DOM，爬虫拿不到，页面重量却照付）、`[@nuxtjs/og-image] WARN Nuxt OG Image is enabled but SSR is disabled`，外加 `[nuxt-seo-utils] WARN … SSR is disabled for indexable pages matching /**`。静态导出里也不会有 llms.txt / index.md 这类给 AI 爬虫的文本 —— 它们需要预渲染出来的正文。出路：页面要被搜索引擎或 AI 爬虫读到，就把渲染模式改成 SSR、SSG 或混合（让可索引页有预渲染 HTML），并在 nuxt.config 里按需只留 robots + sitemap；确认只是内部后台，那就接受这几块缺席，同时把用不到的 ogImage / schema.org 配置删掉以减小页面重量。不改的后果是「勾了 SEO 套件、线上只有空壳」：robots 与 sitemap 把爬虫请进来，爬虫看到的只是一个空的 #__nuxt 容器。"
     },
     {
       "id": "ssg-x-i18n",

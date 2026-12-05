@@ -329,6 +329,18 @@ node scripts/run-gates.mjs
   只勾第三列 Stylelint 时只查 `**/*.css`。同一份 glob 也喂给 `lint:style:fix`（`stylelint --fix`），
   修与查不会各扫一批文件。这一项是「预处理器 × 工具开关」的交叉，
   矩阵枚举不到，由 selftest 的 B7 逐组合断言。
+- **选了 Sass 装的是 dart-sass（包名 `sass`），不是 `sass-embedded`**：后者更快，但内置的是原生二进制，
+  有硬性平台地板（实测要求 macOS 14 / glibc 2.28 以上）。地板之下的机器能**装成功**，却在第一次编译
+  CSS 时才炸：`node -e "require('sass-embedded').compileString('a{color:red}')"` 打印
+  `VM initialization failed: Current Mac OS X version 13.0 is lower than minimum supported version 14.0`，
+  而 Vite 只把它包成 `[sass] Dispatcher closed before compilation completed` —— `pnpm build` 退 1，
+  看着既不像语法错也不像缺依赖（2026-12-05 在 macOS 13 上实测）。换成纯 JS 的 dart-sass 之后，
+  同一台机器 `pnpm install` + `pnpm build` 全绿（同一份产物含 UnoCSS / element-plus / security /
+  pwa / seo，14.2 秒构建完），代价只是 CSS 编译慢一点。想念那个速度就 `pnpm add -D sass-embedded`
+  （Vite 会优先用它），但先确认 CI 与同事的机器都在地板之上。**反向操作要连 node_modules 与
+  lockfile 一起删掉重装** —— 只在 `package.json` 里换名字的话，`pnpm remove sass-embedded` 之后
+  pnpm 仍会按 optional peer 把它解析回来，Vite 照旧优先用它（实测换完名字构建仍报同一条
+  Dispatcher 错误）。B42 钉着这条：任一候选把带平台地板的编译器写进 deps/devDeps 就报红。
 - **`lint:style` 必须带 `--config`，缩进走 `@stylistic/indentation`**：两个都是踩过的坑（2026-12 实测）。
   ① 不显式指定配置时，stylelint 会给每个 glob 命中项**向上找**配置 —— 产物保留的
   `scripts/templates/` 里有未渲染的配置模板，一旦被当成配置加载就是
@@ -474,6 +486,16 @@ node scripts/run-gates.mjs
   每次都会打印 `SSR is disabled for indexable pages matching /admin/**`。后台确实不公开，就把那条写成
   `'/admin/**': { ssr: false, robots: false }`（SEO 模块自带 `@nuxtjs/robots`，实测警告随之消失）；
   将来要公开就改回 `ssr: true`。同选时由 warn 规则 `seo-x-hybrid` 提示。
+- **`seo` + SPA（`ssr: false`）只拿到一半 SEO 能力**：服务端只发一个空壳 HTML，于是三块能力静默空转，
+  启动日志里各留一行 —— `[@nuxtjs/og-image] WARN Nuxt OG Image is enabled but SSR is disabled`、
+  `[nuxt-schema-org] WARN You are using Schema.org with SSR disabled … adds extra page weight`、
+  `[nuxt-seo-utils] WARN Rendering configuration issues: SSR is disabled for indexable pages matching /**`
+  （2026-12-05 在同一份 /tmp 真产物里实测，三条同时出现）。仍然工作的是 `robots.txt` 与 `sitemap`
+  （Nitro 路由，`pnpm generate` 也会落成静态文件），但 `.output/public` 里不会有 `llms.txt` /
+  `index.md` 这类给 AI 爬虫的文本 —— 它们需要预渲染出来的页面内容。要 SEO 就把渲染模式改回 `ssr`
+  （或 `ssg` / 混合模式，让可索引页有预渲染 HTML）；确认只是内部后台就接受缺席，并把用不到的
+  ogImage / schema.org 配置删掉以减小页面重量。同选时由 warn 规则 `spa-x-seo` 提示（它的文案本轮按实测纠正过：原先写「sitemap、结构化数据仍然有效」，
+  后半句与事实相反 —— 结构化数据只在 hydration 之后进 DOM，模块自己都在警告）。
 - **`i18n` + `seo` 会提示「lang 把所有 locale 钉成一种语言」**：手写区的
   `app.head.htmlAttrs.lang: 'zh-CN'` 被 nuxt-seo-utils 的 `validateAppHead` 判为可疑。实测这条偏保守 ——
   i18n 会按各 locale 自己的 `language` 覆写它（`/` → `zh-CN`、`/en` → `en-US`），删掉那一行行为不变、
