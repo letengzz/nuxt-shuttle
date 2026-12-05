@@ -461,6 +461,21 @@ node scripts/run-gates.mjs
   候选因此零 `config`；③ 组件是 **client-only 注册**，SSR 的 HTML 里看不到它的标记
   （`<section aria-label="Notifications alt+T">` 只会出现在浏览器里），想静态验证就用
   `@vue/server-renderer` 单独渲染一次 `Toaster`。B44 钉着「模块走子路径 + 样式只声明一次 + 零 config」。
+- **状态持久化候选是「插件型」：装上之后要你在 store 上写一个 `persist`**：`pinia-plugin-persistedstate/nuxt`
+  做的事只有三件 —— 注册一个插件（里面 `$pinia.use(piniaPlugin)`）、把 `storages` 导出成自动导入的
+  `piniaPluginPersistedstate`、把 runtime 目录加进 `build.transpile`。所以产物里「持久化」只在你写
+  `defineStore('app', () => {…}, { persist: true })` 之后生效，没写 `persist` 的 store 完全不受影响。
+  三件容易踩的事：① 模块 setup 的第一句是 `hasNuxtModule('pinia')`，没有就**只打一行 warn 然后 return**
+  （构建照常成功、store 就是不持久化）—— 所以候选必须把 `@pinia/nuxt` 一起声明**并排在插件之前**；
+  能成立是因为 `@pinia/nuxt@1.0.3` 的 `meta.name` 恰好是 `pinia`（不是 `@pinia/nuxt`），B46 钉着顺序。
+  ② **默认存储是 cookie，不是 localStorage**（`dist/nuxt/runtime/plugin.js` 里
+  `storage: p.storage ?? … : storages.cookies()`）：好处是服务端也读得到 —— 2026-12-05 在 /tmp 的 SSR
+  产物上实测，带 `app={"loading":false,"sidebarCollapsed":true}` cookie 的请求渲染出 `true`、
+  不带的渲染 `false`。③ **服务端侧的写入要显式调 `store.$persist()`**：客户端交互时由 pinia 的
+  `$subscribe` 自动落盘，但在 SSR 渲染期间改状态时，那个订阅回调没在响应前跑（实测响应里没有
+  `Set-Cookie`），手动调一次 `$persist()` 就写回 `app=…` 了 —— 这是 SSR 的时序特性，不是插件没装上。
+  想换 localStorage 就写 `{ persist: { storage: 'localStorage' } }`，代价是服务端读不到、首屏要等
+  hydration；反过来 cookie 只有 4 KB 上限，别把大对象往里塞。
 - **生产构建删日志这件事，默认配置其实做不到**：`nuxt-security` 的 `removeLoggers: true` 走的是
   `vite.esbuild.drop`，而 Vite 8 的默认压缩器是 oxc —— 两个选项同时存在时 oxc 生效、esbuild 被忽略
   （构建日志里那句 `Both esbuild and oxc options were set` 就是它）。实测：默认配置下
