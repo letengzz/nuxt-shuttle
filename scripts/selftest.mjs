@@ -1480,16 +1480,30 @@ function simulateInstalled(dir) {
     includes(broken.text('error'), '.wizard-selection.json', '错误要指出缺的是哪个输入');
   });
 
-  g.check('A31 模板 CI 有两道：门禁 + 真初始化一次产物（模板全绿 ≠ 产物是好的）', async () => {
+  g.check('A31 模板 CI 有三道：门禁 + 两次真初始化（pnpm 路径与 npm 路径）', async () => {
     // 为什么需要第二条：matrix / selftest 都在**内存里**算计划，删除清单、marker 改写、
     // 覆盖区、白名单只有真跑一次初始化才走一遍。历史上多次「本部门禁全绿、产物却跑不起来」
     // 都是靠人工 /tmp 端到端发现的 —— 那条路径应该是自动的。
+    // 为什么有第三条：包管理器由 lockfile 推断，npm 那条链本地几乎没人跑；第 34 轮之前
+    // CI 只覆盖 pnpm，于是写死 `pnpm` 的提示文案一路绿到用户手上。
     const ci = readFileSync(new URL('../.github/workflows/checks.yml', import.meta.url), 'utf8');
     includes(ci, 'jobs:', 'CI 要有 jobs');
     includes(ci, 'template:', '保留模板本体门禁这个 job');
-    assert(ci.includes('product:'), '新增「产物冒烟」job');
 
-    // 三条命令必须都落在 product job 里面 —— 只断言「整份文件里有」太松：
+    // job 名单要逐个数出来，不能用 `includes('product:')` —— 那种写法数不清「有几个 job」，
+    // 少一个 job 照样过；而 README 那句「三个 job」也就成了没人兑现的承诺。
+    // 只从 `jobs:` 之后开始数：`on:` 段的 `push:` 也是两格缩进，不加这个边界会数出四个。
+    const jobsBlock = ci.slice(ci.indexOf('\njobs:'));
+    const jobNames = [...jobsBlock.matchAll(/^ {2}([a-z][a-z0-9-]*):$/gm)].map((match) => match[1]);
+    eq(jobNames, ['template', 'product', 'product-npm'], 'CI 的 job 名单');
+
+    // README 与工作流必须同时改：README 里说的是「几个 job」、每个 job 干什么。
+    const readmeCi = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+    includes(readmeCi, '三个 job', 'README 要交代清楚有三个 job');
+    includes(readmeCi, 'product-npm', 'README 要提到 npm 路径那次产物冒烟');
+    assert(!/两个 job 都/.test(readmeCi), 'README 不许再说「两个 job 都…」（第 34 轮起有三个）');
+
+    // 命令必须都落在 product job 里面 —— 只断言「整份文件里有」太松：
     // 把它们写到 template job 里同样能过，但那等于在没初始化的仓库上跑 verify（必然 BLOCKED）。
     const productJob = ci.slice(ci.indexOf('product:'));
     for (const [needle, why] of [
@@ -3978,6 +3992,76 @@ function simulateInstalled(dir) {
     const snapshot = JSON.parse(readText(dir, 'template.config.json'));
     eq(snapshot.plan.deps, ['@pinia/nuxt', 'pinia', 'pinia-plugin-persistedstate'], '快照里记下的运行时依赖');
     assert(existsSync(join(dir, 'app/stores/app.ts')), '产物里要有 store 骨架（没勾 Pinia 也要有）');
+  });
+
+  g.check('B47 两份生成的 lint 配置：空占位不许留下悬空逗号与空白行', async () => {
+    // 撞见方式（2026-12-06）：把产物逐文件扫一遍「只有空白的行 / 行尾空白 / 逗号后空行」，
+    // 只有 eslint.config.mjs 与 stylelint.config.mjs 命中，而它们恰好是唯一两份
+    // 「占位符单独占一行、且该占位符可能为空」的模板：
+    //   · eslint：勾了 Prettier（**默认项**）→ {{eslintStyleRules}} 为空 →
+    //       rules: { 'vue/multi-word-component-names': 'off',\n\n    }
+    //   · stylelint：预处理器是 stylus 或 none（没有生态共享配置）→ {{stylelintExtends}} 为空 →
+    //       extends: ['stylelint-config-standard',\n    \n  ]  ← 那行只有四个空格
+    // 两份配置都在 .prettierignore 里（布局随 printWidth 变），所以 `format:check` 不会替用户
+    // 收拾它：脏东西会一直留在产物里，直到用户自己格式化。修法是把占位符贴到上一行的逗号后面，
+    // 空值就等于「什么都不加」。这条断言按四个预处理器 × Prettier 两态逐个渲染并审计。
+    const audit = (text) => {
+      const problems = [];
+      const lines = text.split('\n');
+      lines.forEach((line, index) => {
+        if (line !== '' && /^[ \t]+$/.test(line)) problems.push(`第 ${index + 1} 行只有空白`);
+        if (/[ \t]+$/.test(line)) problems.push(`第 ${index + 1} 行行尾有空白`);
+      });
+      // 悬空逗号 + 空行：`,` `空白行` `]` 或 `}` 连在一起 —— 上面两条各自漏掉的那一半
+      if (/,\n[ \t]*\n[ \t]*[\]}]/.test(text)) problems.push('逗号后接空行再接收尾括号');
+      return problems;
+    };
+    const readTemplate = (name) => readFileSync(new URL(`./templates/generated/${name}`, import.meta.url), 'utf8');
+
+    for (const preprocessor of ['none', 'sass', 'less', 'stylus']) {
+      for (const withPrettier of [true, false]) {
+        const lintTools = withPrettier ? ['eslint', 'prettier', 'stylelint'] : ['eslint', 'stylelint'];
+        const vars = ctxOf({ preprocessor, lintTools }).templateVars;
+        for (const name of ['eslint.config.mjs', 'stylelint.config.mjs']) {
+          const rendered = renderTemplate(readTemplate(name), vars);
+          eq(rendered.missing, [], `${preprocessor}${withPrettier ? '+prettier' : ''}：${name} 占位符全部有声明`);
+          eq(audit(rendered.text), [], `${preprocessor}${withPrettier ? '+prettier' : ''}：${name} 不许有空白行 / 行尾空白 / 悬空逗号`);
+        }
+        // extends 的条数要与「有没有生态配置」一致：sass / less 两条，stylus / none 一条。
+        // 只审「有没有空行」不够 —— 把生态配置整条丢掉同样能通过审计，但那等于 lint:style 少了半套规则。
+        const stylelintText = renderTemplate(readTemplate('stylelint.config.mjs'), vars).text;
+        const extendsBody = stylelintText.match(/extends: \[\n([\s\S]*?)\n {2}\],/)?.[1] ?? '';
+        const entries = extendsBody.split('\n').filter((line) => line.trim());
+        eq(entries.length, preprocessor === 'sass' || preprocessor === 'less' ? 2 : 1, `${preprocessor}：extends 的条数`);
+        includes(extendsBody, "'stylelint-config-standard'", `${preprocessor}：核心配置恒在`);
+        if (preprocessor === 'sass') includes(extendsBody, "'stylelint-config-standard-scss'", 'sass：生态配置');
+        if (preprocessor === 'less') includes(extendsBody, "'stylelint-config-standard-less'", 'less：生态配置');
+      }
+    }
+
+    // 真引擎落盘：渲染对了不等于写进文件的是对的（模板与变量两边都要走一遍真实流程）。
+    // 两档都是「占位符为空」的那一档 —— 有内容的那档本来就看得见。
+    for (const [label, raw, file, needle] of [
+      ['stylus + prettier', { preprocessor: 'stylus', lintTools: ['eslint', 'prettier', 'stylelint'] }, 'stylelint.config.mjs', "'stylelint-config-standard',\n  ],"],
+      ['sass + no prettier', { preprocessor: 'sass', lintTools: ['eslint', 'stylelint'] }, 'eslint.config.mjs', "'vue/multi-word-component-names': 'off',\n      'indent':"],
+    ]) {
+      const dir = freshRepo(`b47-${label.split(' ')[0]}-${needle.length}`);
+      const { code } = await initRepo(dir, raw);
+      eq(code, 0, `${label}：初始化退出码`);
+      const text = readText(dir, file);
+      eq(audit(text), [], `${label}：产物里的 ${file} 不许有空白行 / 行尾空白 / 悬空逗号`);
+      includes(text, needle, `${label}：产物里的 ${file} 占位符位置正确`);
+    }
+
+    // 变异对照：把占位符改回「单独占一行」的老写法，审计必须报红 ——
+    // 否则这条断言只是「空数组等于空数组」，改坏了也照样绿。
+    const oldStylelint = readTemplate('stylelint.config.mjs').replace(
+      "'stylelint-config-standard',{{stylelintExtends}}",
+      "'stylelint-config-standard',\n    {{stylelintExtends}}",
+    );
+    const mutated = renderTemplate(oldStylelint, ctxOf({ preprocessor: 'stylus', lintTools: ['stylelint'] }).templateVars).text;
+    assert(mutated !== oldStylelint, '变异：占位符应被真的替换掉');
+    assert(audit(mutated).length > 0, '变异：占位符单独占一行时审计必须报红');
   });
 }
 
