@@ -98,3 +98,85 @@ jobs:
 
       - name: 产物复核（verify --fast）
         run: node "$RUNNER_TEMP/product/scripts/verify.mjs" --root "$RUNNER_TEMP/product" --fast
+
+  # ---------------------------------------------------------------------------
+  # npm 路径：同一份模板，但仓库里只有 package-lock.json。
+  #
+  # 为什么单开一个 job：包管理器由 lockfile 推断，所以「npm 产物」这条链在本地很少有人跑 ——
+  # 于是写死 `pnpm` 的文案与命令（收尾提示、verify 第 11/12 项、Dockerfile 的安装命令）
+  # 一直绿到用户真的用 npm 初始化为止。2026-12-05 实测就撞到两处：
+  # 收尾印 `pnpm add -D typescript@^5.9.0`、verify 第 11 项印 `pnpm verify`，
+  # 而那个仓库里没有 pnpm-lock.yaml —— 照着复制要么 command not found，
+  # 要么机器上的全局 pnpm 在别处建出一份装错位置的依赖。
+  #
+  # 与 product 一样免安装：`--skip-install` 的语义是引擎打印补装命令、第 11/12 项记 SKIP。
+  # 这里要的是「marker 改写 / 白名单 / 提示文案」在 npm 下也走一遍，不是真装一遍依赖。
+  # ---------------------------------------------------------------------------
+  product-npm:
+    name: 产物冒烟（npm 路径）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 在临时目录初始化一份 npm 产物
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/product-npm"
+          rm -rf "$work"
+          mkdir -p "$work"
+          tar -c --exclude=./node_modules --exclude=./.git --exclude=./.nuxt --exclude=./.output . | tar -x -C "$work"
+
+          # 把仓库拨到 npm 路径：两把 lockfile 并存会被 pickLockfile 直接拒绝，
+          # 所以先删 pnpm-lock.yaml。这份 package-lock.json 只是「npm 的标记」——
+          # --skip-install 下引擎不解析它，真实产物里的那一份由 `npm install` 生成。
+          rm -f "$work/pnpm-lock.yaml"
+          printf '{"name":"product-npm","lockfileVersion":3,"requires":true,"packages":{}}\n' > "$work/package-lock.json"
+
+          cat > "$RUNNER_TEMP/selection-npm.json" <<'JSON'
+          {
+            "ui": "vant",
+            "preprocessor": "stylus",
+            "atomic": "none",
+            "render": "spa",
+            "modules": ["pinia", "pwa"],
+            "engineering": ["test", "coverage"],
+            "lintTools": ["eslint"],
+            "eslintIndent": "2"
+          }
+          JSON
+
+          node "$work/scripts/init.mjs" --root "$work" --selection "$RUNNER_TEMP/selection-npm.json" --skip-install --fast 2>&1 | tee "$RUNNER_TEMP/init-npm.log"
+
+      # 收尾提示里的命令必须是 npm 的。B45 在模板侧用纯函数 + 真引擎守了一遍，
+      # 这里守的是**产品级**的那一层：提示函数写对了、但调用点忘了把 lockfile 传下去时，
+      # 只有真跑一遍初始化才会露出来。
+      #
+      # 判据用 `(^|[^p])npm`：`pnpm` 里就藏着 `npm`（p + npm），裸子串会把自己印的 pnpm 当成 npm。
+      - name: 收尾提示只能是 npm 的命令
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/init-npm.log"
+          if grep -Eq 'pnpm (add|run|install|exec)' "$log"; then
+            echo "::error::npm 产物里印了 pnpm 命令，用户复制过去跑不通"
+            grep -n 'pnpm' "$log" || true
+            exit 1
+          fi
+          grep -q 'npm install -D typescript@^5.9.0' "$log" || {
+            echo "::error::没看到 npm 版的补装提示（勾了 ESLint 却没勾严格模式，应当出现）"
+            exit 1
+          }
+          grep -Eq '(^|[^p])npm run (lint|gates)' "$log" || {
+            echo "::error::没看到 npm 版的 lint 命令"
+            exit 1
+          }
+
+      - name: 漂移检测（init --check，npm 产物）
+        run: node "$RUNNER_TEMP/product-npm/scripts/init.mjs" --root "$RUNNER_TEMP/product-npm" --check
+
+      - name: 产物复核（verify --fast，npm 产物）
+        run: node "$RUNNER_TEMP/product-npm/scripts/verify.mjs" --root "$RUNNER_TEMP/product-npm" --fast
