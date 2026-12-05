@@ -693,7 +693,7 @@
           "value": "vee-validate",
           "label": "表单校验（VeeValidate）",
           "desc": "声明式表单校验：字段与规则解耦，组合式函数和表单组件自动导入，不引任何样式",
-          "note": "vee-validate + @vee-validate/nuxt（官方模块）：自动导入 useForm / useField / useFieldError 等组合式函数与 Form / Field / FieldArray / ErrorMessage 四个组件，零 CSS、零 config 段。校验规则可以写成对象字面量（{ email: v => !!v || '必填' }）；想用 zod / yup / valibot 就自己装对应的 @vee-validate/zod 等包，模块检测到会自动接上 toTypedSchema",
+          "note": "vee-validate + @vee-validate/nuxt（官方模块）：自动导入 useForm / useField / useFieldError 等组合式函数与 Form / Field / FieldArray / ErrorMessage 四个组件，零 CSS、零 config 段。校验规则可以写成对象字面量（{ email: v => !!v || '必填' }）；想用 zod / yup / valibot 就自己装对应的 @vee-validate/zod 等包，模块检测到会自动接上 toTypedSchema。注意：官方示例的 `<Form @submit=\"handleSubmit(…)\">` 在严格模式下会报 TS2322（上游类型定义不一致，运行时正常），可用写法见 README「已知边界」",
           "deps": [
             "vee-validate"
           ],
@@ -1287,6 +1287,19 @@
         ]
       },
       "message": "Service Worker 能把页面离线打开，靠的是预缓存清单里**有 HTML**，而这份清单是构建期扫产物生成的：SSR 与 SPA 产物都没有预渲染的 HTML（实测同一组选择只换渲染模式：`sw.js` 的 precache 在 SSR 12 条、SPA 16 条，全是 js / css / json / manifest，HTML **0 条**），断网后刷新或从桌面图标直接打开仍走网络，拿到的是浏览器自己的错误页。反过来，预渲染出 HTML 的两种模式（SSG、混合）都能离线：SSG 的清单里有 `/`、`200`、`404`、`/en`，混合模式有预渲染的 `/`（实测两者的 `sw.js` 都能正常求值），所以这条规则**不提示它们**。出路：要真离线就把渲染模式改成 SSG 或混合；只想做「可安装 + 静态资源秒开」就保留现状，别指望离线（SW 本身仍然装得上，因为候选已把 `pwa.workbox.navigateFallback` 设为 `null` —— 默认为 `/` 时，SSR/SPA 的 `sw.js` 会在求值阶段抛 non-precached-url，SW 直接装不上）。不改的后果是用户第一次断网访问必然失败，而这恰好是 PWA 最被期待的用途。"
+    },
+    {
+      "id": "vee-validate-x-ts-strict",
+      "level": "warn",
+      "when": {
+        "modules": [
+          "vee-validate"
+        ],
+        "engineering": [
+          "ts-strict"
+        ]
+      },
+      "message": "vee-validate 官方文档的写法 `<Form @submit=\"handleSubmit(提交函数)\">` 在**严格模式**下过不了类型检查：`Form` 的 `onSubmit` 被声明成 `SubmissionHandler`（`(values, ctx) => TReturn`），而 `handleSubmit()` 返回的是 `(e?: Event) => Promise<TReturn>` —— 参数类型对不上（4.15.1 的类型定义自相矛盾），`ts-strict` 产物实测报 `TS2322: Type '(e?: Event | undefined) => Promise<void | undefined>' is not assignable to type 'SubmissionHandler<...>'`，于是 `pnpm typecheck` 与 `verify` 第 12 项跟着红 —— 而运行时其实一切正常（表单照常校验、照常提交），所以这条错误特别容易被误诊成「自己代码写错了」。出路：二选一 —— ① 给提交函数包一层，写 `<Form @submit=\"() => onSubmit()\">`（丢掉事件参数；Form 仍在提交时把 values 交给 handleSubmit）；② 不用 `Form` 组件，自己写 `<form novalidate @submit.prevent=\"onSubmit\">` 把字段放进原生表单（两种写法 2026-12-05 实测 `pnpm typecheck` 退出码 0）。不改的后果是照官方示例写第一个表单就撞一条看不懂的类型错误，而 `ts-strict` 正是默认勾选项。"
     }
   ]
 }
