@@ -18,8 +18,10 @@ WORKDIR /app
 # 一并拷工作区与 npmrc 配置：镜像里的安装行为必须与本地逐条一致，
 # 否则会出现「本地装得上、镜像里 peer 依赖报错」这类只在 CI 暴露的问题。
 COPY package.json {{copyLockfile}} {{copyConfigFiles}} ./
-# pnpm 场景下这条命令自带 `corepack enable` —— alpine 基础镜像不自带 pnpm。
-# corepack 会挑一个当前稳定的 pnpm；要钉死版本就在 package.json 里加 packageManager 字段。
+# 安装命令随包管理器走（引擎按仓库里的 lockfile 渲染，手改会被下一次 `--check` 报成漂移）：
+# pnpm 产物要先 corepack enable —— alpine 基础镜像不自带 pnpm；npm 产物直接用 Node 自带的 npm。
+# 想让镜像在「包管理器版本」这一层也可复现，就在 package.json 里加 packageManager 字段
+# （corepack 认它；npm 忽略它，npm 镜像的可复现性止于基础镜像的 Node 大版本）。
 RUN {{installCmd}}
 
 # ---------------------------------------------------------------------------
