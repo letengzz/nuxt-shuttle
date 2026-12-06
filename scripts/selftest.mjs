@@ -1497,6 +1497,12 @@ function simulateInstalled(dir) {
     const jobNames = [...jobsBlock.matchAll(/^ {2}([a-z][a-z0-9-]*):$/gm)].map((match) => match[1]);
     eq(jobNames, ['template', 'product', 'product-npm'], 'CI 的 job 名单');
 
+    // 工作流**自己的**头部注释也要跟着数：第 34 轮加了 product-npm，README 改成了「三个 job」，
+    // 而 checks.yml 开头那句仍是「两个 job，都…」—— 两个文件互相矛盾，读者只能猜哪句是真的。
+    // 只断言 README 那一侧时这种漂移抓不到（A31 原先就是这样）。
+    includes(ci, '三个 job', 'checks.yml 的头部注释要按实际 job 数写（三个）');
+    assert(!/两个 job/.test(ci), 'checks.yml 不许再说「两个 job」（第 34 轮起有三个）');
+
     // README 与工作流必须同时改：README 里说的是「几个 job」、每个 job 干什么。
     const readmeCi = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
     includes(readmeCi, '三个 job', 'README 要交代清楚有三个 job');
@@ -3373,7 +3379,13 @@ function simulateInstalled(dir) {
     eq(pwa.css, [], 'pwa 不引样式（没有 css 槽可落）');
     includes(pwa.config, 'pwa: {', 'config 的顶层键是 pwa');
     includes(pwa.config, 'registerType: ', '要显式写 registerType（默认 prompt 会在新版本时弹出更新提示）');
-    includes(pwa.config, 'workbox: { navigateFallback: null }', '必须关掉 navigateFallback：默认的 `/` 会让 SSR/SPA 的 sw.js 抛 non-precached-url、SW 装不上');
+    // 选项名必须是 generateSW：vite-plugin-pwa 8 已把 workbox 标成弃用（构建日志原文
+    // 「You are using workbox option, which is now deprecated. Please replace workbox with
+    // generateSW option」，下一个大版本移除）。写错名字**今天仍然生效**（旧键还能用，只是打警告），
+    // 所以这条断言不能只验「navigateFallback 为 null」—— 否则升级到下一个大版本时
+    // navigateFallback 会悄悄回到 '/'，把 2026-12-05 修掉的「SSR/SPA 的 SW 装不上」重新带回来。
+    includes(pwa.config, 'generateSW: { navigateFallback: null }', '必须用 generateSW（不是已弃用的 workbox）关掉 navigateFallback：默认的 `/` 会让 SSR/SPA 的 sw.js 抛 non-precached-url、SW 装不上');
+    assert(!/^\s*workbox: \{/m.test(pwa.config), '不许再用已弃用的 workbox 选项（vite-plugin-pwa 8 起弃用，下个大版本移除）');
     includes(pwa.config, "name: '我的应用'", 'manifest 的 name 不能是模板名');
     includes(pwa.config, "lang: 'zh-CN'", 'manifest 的 lang');
 
@@ -3430,8 +3442,11 @@ function simulateInstalled(dir) {
       [],
       '变异：规则不再匹配 ssr 时应失配',
     );
-    const withoutNull = pwa.config.replace(/[^\n]*workbox: \{ navigateFallback: null \},?/, '');
-    assert(!withoutNull.includes('workbox: { navigateFallback: null }'), '变异：把那行抠掉后，「必须有 navigateFallback: null」这条断言应失配');
+    const withoutNull = pwa.config.replace(/[^\n]*generateSW: \{ navigateFallback: null \},?/, '');
+    assert(!withoutNull.includes('generateSW: { navigateFallback: null }'), '变异：把那行抠掉后，「必须有 navigateFallback: null」这条断言应失配');
+    // 第二处变异：改回已弃用的旧键（值仍是 null）→ 「不许用 workbox」那条必须报红。
+    const backToWorkbox = pwa.config.replace('generateSW: { navigateFallback: null }', 'workbox: { navigateFallback: null }');
+    assert(/^\s*workbox: \{/m.test(backToWorkbox), '变异：换回旧键时「不许用 workbox」这条判据应能命中（否则它只是装饰）');
 
     // 走一遍真引擎：模块包写在 deps 里但没进 modules 区间，产物就是「装了没启用」，
     // 症状是构建完没有 sw.js，且不报任何错。
@@ -4062,6 +4077,88 @@ function simulateInstalled(dir) {
     const mutated = renderTemplate(oldStylelint, ctxOf({ preprocessor: 'stylus', lintTools: ['stylelint'] }).templateVars).text;
     assert(mutated !== oldStylelint, '变异：占位符应被真的替换掉');
     assert(audit(mutated).length > 0, '变异：占位符单独占一行时审计必须报红');
+  });
+
+  g.check('B48 产物 Dockerfile 的安装命令必须与 lockfile 绑定', async () => {
+    // 为什么要有这一条：Dockerfile 是产物里唯一「照抄就会在镜像的 deps 层装错树」的文件，
+    // 而它的关键三行都来自占位符（{{copyLockfile}} / {{installCmd}} / {{runCmd}}）——
+    // 这三个变量此前一个断言都没有：B 组覆盖了 nuxt.config、package.json、样式入口、lint 配置，
+    // 唯独没覆盖 Dockerfile。漏掉的后果按管理器分叉：
+    //   · npm 产物若还写着 `COPY pnpm-lock.yaml`，`docker build` 在 deps 层就报 not found
+    //     （本地 `pnpm dev` 一切正常，所以只有真上镜像那天才暴露）；
+    //   · pnpm 产物若写成 `npm ci`，报的是「找不到 package-lock.json」，同样只在镜像里出现。
+    // 2026-12-06 实测：npm 产物（vant + stylus + spa + docker）渲染出的是
+    // `COPY package.json package-lock.json pnpm-workspace.yaml .npmrc ./` + `RUN npm ci` +
+    // `RUN npm run build`，占位符一个不剩。
+    const template = readFileSync(new URL('./templates/generated/Dockerfile', import.meta.url), 'utf8');
+    const audit = (text, lockfile) => {
+      const problems = [];
+      const isNpm = lockfile === 'npm';
+      const wantLock = isNpm ? 'package-lock.json' : 'pnpm-lock.yaml';
+      const otherLock = isNpm ? 'pnpm-lock.yaml' : 'package-lock.json';
+      if (text.includes('{{')) problems.push('还有没渲染的占位符');
+      const copy = text.match(/^COPY package\.json .*$/m)?.[0] ?? '';
+      if (!copy) problems.push('找不到拷贝清单文件的 COPY 行');
+      if (!copy.includes(wantLock)) problems.push(`COPY 行没拷 ${wantLock}`);
+      if (copy.includes(otherLock)) {
+        problems.push(`COPY 行还在拷 ${otherLock}：${lockfile} 仓库里没有这个文件，镜像的 deps 层会直接失败`);
+      }
+      const runLines = text.split('\n').filter((line) => line.startsWith('RUN '));
+      // 用 problems 而不是 assert：audit 在变异分支里也会被调用，抛异常会让「变异必须报红」
+      // 这条断言变成「变异把测试搞崩了」，那是两回事。
+      if (runLines.length !== 2) problems.push(`RUN 行应恰好两条（安装 + 构建），实际 ${runLines.length} 条`);
+      const install = runLines[0] ?? '';
+      const build = runLines[1] ?? '';
+      const wantInstall = isNpm ? 'RUN npm ci' : 'RUN corepack enable && pnpm install --frozen-lockfile';
+      if (install !== wantInstall) problems.push(`安装命令应为 \`${wantInstall}\`，实际是 \`${install}\``);
+      const wantBuild = isNpm ? 'RUN npm run build' : 'RUN pnpm build';
+      if (build !== wantBuild) problems.push(`构建命令应为 \`${wantBuild}\`，实际是 \`${build}\``);
+      if (isNpm) {
+        for (const line of runLines) {
+          if (/\bpnpm\b/.test(line)) problems.push(`npm 产物的 RUN 行里出现了 pnpm：${line}`);
+        }
+      }
+      if (!text.includes('CMD ["node", ".output/server/index.mjs"]')) problems.push('运行命令被改掉了（镜像要靠它起 Nitro）');
+      return problems;
+    };
+
+    // ① 纯函数：同一份模板按两个 lockfile 各渲染一次，互不串味
+    const ctx = ctxOf({ ui: 'none', engineering: ['docker'], render: 'ssr' });
+    const npmVars = buildTemplateVars(ctx.selection, { ...ctx.plan, lockfile: 'npm' });
+    for (const [lockfile, vars] of [['pnpm', ctx.templateVars], ['npm', npmVars]]) {
+      const rendered = renderTemplate(template, vars);
+      eq(rendered.missing, [], `${lockfile}：Dockerfile 的占位符全部有声明`);
+      eq(audit(rendered.text, lockfile), [], `${lockfile}：Dockerfile 的安装 / 构建命令与 lockfile 绑定`);
+    }
+    // 两种管理器渲染出的文件必须真的不同 —— 若只差注释，说明变量根本没接进命令
+    assert(
+      renderTemplate(template, ctx.templateVars).text !== renderTemplate(template, npmVars).text,
+      'npm 与 pnpm 的 Dockerfile 不该逐字节相同（安装命令必须换）',
+    );
+
+    // ② 真引擎落盘：变量对了不等于写进产物的是对的（这是模板与计划两边都要走的一条链）
+    for (const [lockfile, makeRepo] of [['pnpm', freshRepo], ['npm', freshNpmRepo]]) {
+      const dir = makeRepo(`b48-${lockfile}`);
+      const { code, out } = await initRepo(dir, { ui: 'none', engineering: ['docker'], render: 'ssr' });
+      eq(code, 0, `${lockfile}：初始化退出码（${out.text('error')}）`);
+      eq(audit(readText(dir, 'Dockerfile'), lockfile), [], `${lockfile}：产物里的 Dockerfile`);
+      eq(
+        JSON.parse(readText(dir, 'template.config.json')).plan.lockfile,
+        lockfile,
+        `${lockfile}：这份产物应按自己的 lockfile 记账`,
+      );
+    }
+
+    // ③ 变异对照：把 npm 那档改回 pnpm 的写法，审计必须报红（否则它只是在读一份静态文件）
+    const npmText = renderTemplate(template, npmVars).text;
+    const badCopy = npmText.replace(/^COPY .*$/m, 'COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./');
+    assert(badCopy !== npmText, '变异：COPY 行应被改掉');
+    assert(audit(badCopy, 'npm').length > 0, '变异：npm 产物拷 pnpm-lock.yaml 时审计必须报红');
+    const badInstall = npmText.replace('RUN npm ci', 'RUN corepack enable && pnpm install --frozen-lockfile');
+    assert(badInstall !== npmText, '变异：安装命令应被改掉');
+    assert(audit(badInstall, 'npm').length > 0, '变异：npm 产物用 pnpm 装时审计必须报红');
+    const badBuild = npmText.replace('RUN npm run build', 'RUN pnpm build');
+    assert(audit(badBuild, 'npm').length > 0, '变异：npm 产物用 pnpm build 时审计必须报红');
   });
 }
 
