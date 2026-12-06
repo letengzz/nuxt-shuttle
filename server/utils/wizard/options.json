@@ -164,7 +164,7 @@
           "files": [],
           "css": [],
           "experimental": true,
-          "experimentalReason": "vuetify-nuxt-module 的 npm latest 仍停在 0.19.x，1.0.0-rc 线在 minor 之间可能带破坏性变更；而模板承诺的是「可复现的产物」。需要它请用 CLI 的 --force-experimental 显式打开。"
+          "experimentalReason": "vuetify-nuxt-module 的 npm latest 现在直接指向 1.0.0-rc.7（不再是 0.19.x 线），而 rc 之间允许带破坏性变更；模板承诺的是「可复现的产物」，所以默认不放行。需要它请用 CLI 的 --force-experimental 显式打开 —— 2026-12-06 实测 1.0.0-rc.7 + Nuxt 4.7：初始化 11/12（第 12 项是 typescript 7 的已知漂移）、构建成功，组件样式按需注入也会进产物。"
         },
         {
           "value": "vant",
@@ -697,7 +697,7 @@
           "value": "pwa",
           "label": "离线可用（PWA）",
           "desc": "Service Worker 预缓存静态资源 + Web App Manifest，可安装到桌面；能否离线打开取决于渲染模式",
-          "note": "@vite-pwa/nuxt v2：构建期生成 sw.js / workbox-*.js / manifest.webmanifest（dev 下默认不注册，devOptions.enabled 为 false）；manifest 的 name 与 lang 在候选里写成「我的应用」/ zh-CN。图标不由模板生成 —— 要出现安装按钮，自己放两个 PNG 进 public/ 再登记 pwa.manifest.icons。候选已把 workbox.navigateFallback 设为 null，四种渲染模式下 SW 都装得上；但「离线能打开页面」只有预渲染出 HTML 的 SSG / 混合模式成立，SSR / SPA 只能离线拿到静态资源，向导会按模式提示。",
+          "note": "@vite-pwa/nuxt v2：构建期生成 sw.js / workbox-*.js / manifest.webmanifest（dev 下默认不注册，devOptions.enabled 为 false）；manifest 的 name 与 lang 在候选里写成「我的应用」/ zh-CN。图标不由模板生成 —— 要出现安装按钮，自己放两个 PNG 进 public/ 再登记 pwa.manifest.icons。候选已把 generateSW.navigateFallback 设为 null，四种渲染模式下 SW 都装得上；但「离线能打开页面」只有预渲染出 HTML 的 SSG / 混合模式成立，SSR / SPA 只能离线拿到静态资源，向导会按模式提示。",
           "deps": [
             "@vite-pwa/nuxt"
           ],
@@ -707,7 +707,7 @@
           ],
           "files": [],
           "css": [],
-          "config": "pwa: {\n  // autoUpdate：新 SW 装好即 skipWaiting + clientsClaim，用户不用点「刷新以更新」。\n  // 代价是「正在看的页面」也可能在下次导航时换成新版本，长表单场景要自己改成 prompt。\n  registerType: 'autoUpdate',\n  // navigateFallback 必须关掉：模块默认给它 '/'，于是 sw.js 结尾会写\n  //   registerRoute(new NavigationRoute(createHandlerBoundToURL('/')))\n  // 而 createHandlerBoundToURL 在「'/' 不在预缓存清单里」时**直接抛** non-precached-url。\n  // 预渲染出 HTML 的模式（SSG / 混合）有这个 '/'，运行时渲染的模式（SSR / SPA）没有 ——\n  // 实测逐份求值产物里的 sw.js：SSR 与 SPA 抛 non-precached-url，SSG 与混合正常，也就是\n  // 默认配置下这两种模式的 SW 根本装不上（浏览器控制台报「script evaluation failed」），\n  // 而不是「装上但离线打不开」。传 null 后 sw.js 只剩预缓存，四种模式都能装。\n  workbox: { navigateFallback: null },\n  // manifest 由模块在构建期落成 manifest.webmanifest。name / short_name 写「我的应用」\n  // 是为了不把模板名带进产物（模块默认取 package.json 的 name，而那个值也是 nuxt-shuttle）。\n  // icons 故意不写：模板不替你生成 PNG，留空时浏览器只是不显示安装按钮，离线照常可用。\n  manifest: {\n    name: '我的应用',\n    short_name: '我的应用',\n    lang: 'zh-CN',\n    start_url: '/',\n    scope: '/',\n    display: 'standalone',\n    background_color: '#ffffff',\n    // 与 tokens.css 的 --brand-500 同值：manifest 里只能用字面色值，吃不到 CSS 变量。\n    theme_color: '#00dc82',\n  },\n},"
+          "config": "pwa: {\n  // autoUpdate：新 SW 装好即 skipWaiting + clientsClaim，用户不用点「刷新以更新」。\n  // 代价是「正在看的页面」也可能在下次导航时换成新版本，长表单场景要自己改成 prompt。\n  registerType: 'autoUpdate',\n  // navigateFallback 必须关掉：模块默认给它 '/'，于是 sw.js 结尾会写\n  //   registerRoute(new NavigationRoute(createHandlerBoundToURL('/')))\n  // 而 createHandlerBoundToURL 在「'/' 不在预缓存清单里」时**直接抛** non-precached-url。\n  // 预渲染出 HTML 的模式（SSG / 混合）有这个 '/'，运行时渲染的模式（SSR / SPA）没有 ——\n  // 实测逐份求值产物里的 sw.js：SSR 与 SPA 抛 non-precached-url，SSG 与混合正常，也就是\n  // 默认配置下这两种模式的 SW 根本装不上（浏览器控制台报「script evaluation failed」），\n  // 而不是「装上但离线打不开」。传 null 后 sw.js 只剩预缓存，四种模式都能装。\n  // 选项名用 generateSW 而不是旧的 workbox：vite-plugin-pwa 8 已把 workbox 标成弃用\n  // （构建日志原文「You are using workbox option, which is now deprecated. Please replace\n  // workbox with generateSW option」，下一个大版本直接移除），而模板承诺的是「升级不会\n  // 静默失效」。2026-12-06 实测：改成 generateSW 后那条弃用警告消失，sw.js 与之前逐字节等价\n  // （只差 builds/latest.json 的哈希），仍不含 NavigationRoute。\n  generateSW: { navigateFallback: null },\n  // manifest 由模块在构建期落成 manifest.webmanifest。name / short_name 写「我的应用」\n  // 是为了不把模板名带进产物（模块默认取 package.json 的 name，而那个值也是 nuxt-shuttle）。\n  // icons 故意不写：模板不替你生成 PNG，留空时浏览器只是不显示安装按钮，离线照常可用。\n  manifest: {\n    name: '我的应用',\n    short_name: '我的应用',\n    lang: 'zh-CN',\n    start_url: '/',\n    scope: '/',\n    display: 'standalone',\n    background_color: '#ffffff',\n    // 与 tokens.css 的 --brand-500 同值：manifest 里只能用字面色值，吃不到 CSS 变量。\n    theme_color: '#00dc82',\n  },\n},"
         },
         {
           "value": "vee-validate",
@@ -1326,7 +1326,7 @@
           "spa"
         ]
       },
-      "message": "Service Worker 能把页面离线打开，靠的是预缓存清单里**有 HTML**，而这份清单是构建期扫产物生成的：SSR 与 SPA 产物都没有预渲染的 HTML（实测同一组选择只换渲染模式：`sw.js` 的 precache 在 SSR 12 条、SPA 16 条，全是 js / css / json / manifest，HTML **0 条**），断网后刷新或从桌面图标直接打开仍走网络，拿到的是浏览器自己的错误页。反过来，预渲染出 HTML 的两种模式（SSG、混合）都能离线：SSG 的清单里有 `/`、`200`、`404`、`/en`，混合模式有预渲染的 `/`（实测两者的 `sw.js` 都能正常求值），所以这条规则**不提示它们**。出路：要真离线就把渲染模式改成 SSG 或混合；只想做「可安装 + 静态资源秒开」就保留现状，别指望离线（SW 本身仍然装得上，因为候选已把 `pwa.workbox.navigateFallback` 设为 `null` —— 默认为 `/` 时，SSR/SPA 的 `sw.js` 会在求值阶段抛 non-precached-url，SW 直接装不上）。不改的后果是用户第一次断网访问必然失败，而这恰好是 PWA 最被期待的用途。"
+      "message": "Service Worker 能把页面离线打开，靠的是预缓存清单里**有 HTML**，而这份清单是构建期扫产物生成的：SSR 与 SPA 产物都没有预渲染的 HTML（实测同一组选择只换渲染模式：`sw.js` 的 precache 在 SSR 12 条、SPA 16 条，全是 js / css / json / manifest，HTML **0 条**），断网后刷新或从桌面图标直接打开仍走网络，拿到的是浏览器自己的错误页。反过来，预渲染出 HTML 的两种模式（SSG、混合）都能离线：SSG 的清单里有 `/`、`200`、`404`、`/en`，混合模式有预渲染的 `/`（实测两者的 `sw.js` 都能正常求值），所以这条规则**不提示它们**。出路：要真离线就把渲染模式改成 SSG 或混合；只想做「可安装 + 静态资源秒开」就保留现状，别指望离线（SW 本身仍然装得上，因为候选已把 `pwa.generateSW.navigateFallback` 设为 `null` —— 默认为 `/` 时，SSR/SPA 的 `sw.js` 会在求值阶段抛 non-precached-url，SW 直接装不上）。不改的后果是用户第一次断网访问必然失败，而这恰好是 PWA 最被期待的用途。"
     },
     {
       "id": "vee-validate-x-ts-strict",
