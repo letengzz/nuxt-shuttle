@@ -1729,7 +1729,7 @@ function simulateInstalled(dir) {
     eq(a.plan.modules, ['@pinia/nuxt', '@nuxt/icon', '@nuxtjs/seo', ...fromOtherGroups], '模块数组');
     // 依赖去重排序：pinia 与 @pinia/nuxt 都由 pinia 选项提供，不能重复
     eq(a.plan.deps.filter((d) => d === 'pinia').length, 1, 'pinia 只出现一次');
-    assert(order.length === 13, 'modules 组应有 13 个候选');
+    assert(order.length === 14, 'modules 组应有 14 个候选');
   });
 
   g.check('B7 工程开关与代码检查工具决定生成的脚本', async () => {
@@ -4159,6 +4159,108 @@ function simulateInstalled(dir) {
     assert(audit(badInstall, 'npm').length > 0, '变异：npm 产物用 pnpm 装时审计必须报红');
     const badBuild = npmText.replace('RUN npm run build', 'RUN pnpm build');
     assert(audit(badBuild, 'npm').length > 0, '变异：npm 产物用 pnpm build 时审计必须报红');
+  });
+
+  g.check('B49 图表候选：注册表不能空、样式只由模块注入、服务端直出要尺寸', async () => {
+    // 为什么要有这一条：echarts 候选是三件套里唯一**必须带 config 段**的（i18n / pwa / security 之外
+    // 又一个），而它带 config 的理由与别人不同 —— 不是为了调参，而是「不写就画不出来」：
+    // nuxt-echarts 把 config 里的 charts / components 拼成 `.nuxt/echarts.mjs` 的 use([...])，
+    // 名单为空时生成的是 use([])。2026-12-06 实测（echarts 6.1.0，node 直接调 echarts/core 的
+    // SSR 渲染，见候选 note）：只 use([SVGRenderer]) 时拿到 **233 字节、零路径几何**的空 SVG，
+    // 控制台只有一行 `[ECharts] Component xAxis is used but not imported.`（附带补法），
+    // 构建与 verify 全绿 —— 也就是说这条「config 段不许为空」的约束，除了这里没有第二处能钉住。
+    //
+    // 第二个坑是样式来源：模块在 setup 里 `nuxt.options.css.unshift(<自己的 runtime/style.css>)`。
+    // 实测产物 entry CSS 的第 1 个字节就是 `.vue-echarts-container,x-vue-echarts{…height:100%}`，
+    // 排在 tokens / base 之前。若候选再往 css 槽声明一份，等于同一份样式进两次 css 数组
+    // （Nuxt 会去重字符串，但那是运气不是设计），而且模块的 style.css 并不在 exports 里 ——
+    // 根本没有可 import 的路径。所以候选的 css 必须为空，这条钉着。
+    //
+    // 第三个坑（文档级，但值得留证）：<VChartServer> 不传 init-options 的 width / height 时，
+    // SSR 出来的是 `viewBox="0 0 undefined undefined"` 的 0×0 空图，路径 d 全是空串，
+    // 一样不报错。产物实测：给了 { width: 600, height: 320 } 之后才有 viewBox="0 0 600 320"
+    // 与 `d="M90 240.5L540 240.5…"` 的真实几何。这条不进断言（它取决于用户怎么写页面），
+    // 只记在候选 note 与 README 里。
+    const cand = BY_KEY.get('modules').options.find((o) => o.value === 'echarts');
+    assert(cand, 'modules 组应有 echarts 候选');
+
+    const chartsOf = (config) => [...(config.match(/charts:\s*\[([^\]]*)\]/)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    const componentsOf = (config) => [...(config.match(/components:\s*\[([^\]]*)\]/)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+
+    const audit = (c, plan) => {
+      const problems = [];
+      for (const name of ['echarts', 'vue-echarts', 'nuxt-echarts']) {
+        if (!(c.deps ?? []).includes(name)) problems.push(`deps 缺 ${name}`);
+      }
+      if (!(c.modules ?? []).includes('nuxt-echarts')) problems.push('modules 缺 nuxt-echarts：只装包不注册模块，<VChart> 与 .nuxt/echarts.mjs 都不会出现');
+      if ((c.devDeps ?? []).length) problems.push('devDeps 该为空：三个包都是运行时依赖');
+      if ((c.files ?? []).length) problems.push('不该生成文件（模块自带 addComponent / addTemplate）');
+      if ((c.css ?? []).length) problems.push('css 槽该为空：模块在 setup 里自己 unshift 那份 style.css，重复声明只是赌 Nuxt 的去重');
+      const config = c.config ?? '';
+      if (!config) problems.push('config 段不能省：没有 charts / components 名单，生成的注册表就是 use([])');
+      if (!/^\s*echarts:\s*\{/.test(config)) problems.push("config 段的顶层键必须是 echarts（模块的 configKey，也决定 MODULE_OPTIONS 里的键名）");
+      if (!/renderer:\s*'svg'/.test(config)) problems.push("renderer 该显式写 'svg'：服务端直出用的就是 SVG，两种渲染器别混");
+      const charts = chartsOf(config);
+      const comps = componentsOf(config);
+      if (!charts.length) problems.push('charts 名单为空：图表类型一个都没注册，图是空白的');
+      if (!comps.length) problems.push('components 名单为空：坐标轴 / 提示框都没注册，只有一张白底');
+      for (const name of charts) {
+        // 模块的类型模板按 slice(0, -5) + 'SeriesOption' 推导类型名，所以名字必须以 Chart 结尾
+        if (!/Chart$/.test(name)) problems.push(`charts 里的 ${name} 不像 echarts/charts 的导出名（应以 Chart 结尾）`);
+      }
+      for (const name of comps) {
+        if (!/Component$/.test(name)) problems.push(`components 里的 ${name} 不像 echarts/components 的导出名（应以 Component 结尾）`);
+      }
+      if (!plan.deps.includes('nuxt-echarts')) problems.push('plan.deps 里没有 nuxt-echarts');
+      if (!plan.modules.includes('nuxt-echarts')) problems.push('plan.modules 里没有 nuxt-echarts');
+      if ((plan.cssEntries ?? []).some((e) => String(e).includes('echarts'))) {
+        problems.push('计划的 css 入口里不该有 echarts：模块自己插，槽位别重复声明');
+      }
+      return problems;
+    };
+
+    const solo = ctxOf({ modules: ['echarts'], lintTools: [] }).plan;
+    eq(audit(cand, solo), [], '候选字段与计划自洽');
+    // 注意这里不断言完整清单：ctxOf 会带上其它组的默认值（engineering 的 test 会带 pinia），
+    // 完整清单交给下面的真引擎用例（selection 里 engineering / lintTools 都是空的）。
+    for (const name of ['echarts', 'vue-echarts', 'nuxt-echarts']) {
+      assert(solo.deps.includes(name), `计划依赖里要有 ${name}`);
+    }
+    eq(new Set(solo.deps).size, solo.deps.length, '依赖清单无重复');
+
+    // 多选组矩阵枚举不到，按选择构造：与其它模块同选时按声明序，且不重复
+    const withPinia = ctxOf({ modules: ['pinia', 'echarts'], lintTools: [] }).plan;
+    eq(withPinia.modules, ['@pinia/nuxt', 'nuxt-echarts'], '两个候选同选时模块按声明序');
+    eq(withPinia.deps.filter((d) => d === 'echarts').length, 1, 'echarts 只出现一次');
+
+    // 变异对照一：删掉 charts 名单（最像「反正有默认值」的错法）
+    const noCharts = audit({ ...cand, config: (cand.config ?? '').replace(/charts:\s*\[[^\]]*\],?/, '') }, solo);
+    assert(noCharts.some((p) => p.includes('charts 名单为空')), `变异：空注册表必须被抓到（实际 ${JSON.stringify(noCharts)}）`);
+    // 变异对照二：把模块自己插的样式再声明一次
+    const doubleCss = audit({ ...cand, css: [{ path: 'nuxt-echarts/dist/runtime/style.css', slot: 'ui' }] }, solo);
+    assert(doubleCss.some((p) => p.includes('css 槽该为空')), `变异：重复声明样式必须被抓到（实际 ${JSON.stringify(doubleCss)}）`);
+    // 变异对照三：整个 config 段删掉（等价于 use([])，但连 renderer 也没了）
+    const noConfig = audit({ ...cand, config: undefined }, solo);
+    assert(noConfig.some((p) => p.includes('config 段不能省')), `变异：删掉 config 段必须被抓到（实际 ${JSON.stringify(noConfig)}）`);
+    // 变异对照四：注册表里写一个不是 echarts 导出名的字符串（拼错 / 写成人话）
+    const typoChart = audit({ ...cand, config: (cand.config ?? '').replace("'BarChart'", "'柱状图'") }, solo);
+    assert(typoChart.some((p) => p.includes('Chart 结尾')), `变异：拼错图表名必须被抓到（实际 ${JSON.stringify(typoChart)}）`);
+
+    // 走一遍真引擎：模块名与 config 段必须原样落进产物，且 css 区间不许出现 echarts
+    const dir = freshRepo('b49');
+    const { code, out } = await initRepo(dir, {
+      ui: 'none', modules: ['echarts'], engineering: [], lintTools: [], render: 'ssr',
+    });
+    eq(code, 0, `初始化退出码（${out.text('error')}）`);
+    const productConfig = readText(dir, 'nuxt.config.ts');
+    includes(productConfig, "'nuxt-echarts'", '产物的 modules 区间里要有模块名');
+    includes(productConfig, 'charts: [', '产物的 MODULE_OPTIONS 区间里要有注册表');
+    const moduleOptions = productConfig.match(/>>> TEMPLATE:MODULE_OPTIONS\n([\s\S]*?)<<< TEMPLATE:MODULE_OPTIONS/)?.[1] ?? '';
+    assert(moduleOptions.includes('echarts: {'), 'MODULE_OPTIONS 区间里要有 echarts 段');
+    const cssSection = productConfig.match(/>>> TEMPLATE:CSS\n([\s\S]*?)<<< TEMPLATE:CSS/)?.[1] ?? '';
+    assert(!cssSection.includes('echarts'), `css 区间里不该出现 echarts（模块自己插）：${cssSection}`);
+    const snapshot = JSON.parse(readText(dir, 'template.config.json'));
+    eq(snapshot.plan.deps, ['echarts', 'nuxt-echarts', 'vue-echarts'], '计划里的依赖清单');
   });
 }
 
