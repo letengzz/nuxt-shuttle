@@ -745,6 +745,24 @@
               "slot": "ui"
             }
           ]
+        },
+        {
+          "value": "echarts",
+          "label": "图表 ECharts",
+          "desc": "后台看板与报表的通用件：折线 / 柱状 / 饼图开箱可用，服务端可直出 SVG（不闪、可被爬虫与截图工具读到）",
+          "note": "echarts 6 + vue-echarts 8 + 官方 Nuxt 模块 nuxt-echarts（三件都要装：模块把前两个写成 peer）。模块做四件事：注册 <VChart>（客户端绘制）/ <VChartServer>（服务端直出 SVG）/ <VChartFull>、把 THEME_KEY 等注入成自动导入、在构建期生成 .nuxt/echarts.mjs 的按需注册表、并把自带的 style.css 插到 nuxt.options.css 最前面（所以候选的 css 槽是空的，别重复声明；它也没有可 import 的导出路径）。**config 段不能省**：charts / components 名单为空时生成的是 use([])，图表类型一个都没注册 —— 2026-12-06 实测（echarts 6.1.0，直接调 echarts/core 的 SSR 渲染）只拿到 233 字节、没有任何路径几何的空 SVG，控制台报「Component xAxis is used but not imported」并给出补法，而构建照常成功。**服务端直出必须显式给尺寸**：<VChartServer> 要传 :init-options=\"{ width: 600, height: 320 }\"，否则 SSR 出来的 <svg> 是 viewBox=\"0 0 undefined undefined\" 的 0×0 空图，同样不报错；<VChart> 在 SSR 里只留一个空壳 <x-vue-echarts>，图在 hydration 之后画。容器还要有确定高度（模块样式给的是 height: 100%），父元素没高度时图表高 0，看起来也是「什么都没画」",
+          "deps": [
+            "echarts",
+            "vue-echarts",
+            "nuxt-echarts"
+          ],
+          "devDeps": [],
+          "modules": [
+            "nuxt-echarts"
+          ],
+          "files": [],
+          "css": [],
+          "config": "echarts: {\n  // renderer 决定 <VChart> 用哪种渲染器。这里选 svg：与 <VChartServer> 服务端直出的\n  // SVG 是同一种产物，SSR 首屏与 hydration 之后长得一样（canvas 渲染器只能在浏览器里画，\n  // 服务端那趟什么都留不下）。数据量大到 SVG 节点扛不住时改回 'canvas' 并给 <VChart> 加\n  // <ClientOnly> 包一层。\n  renderer: 'svg',\n  // 下面两张名单是**按需注册表**：模块把它们拼成 .nuxt/echarts.mjs 里的 use([...])，\n  // 没进名单的图表类型 / 组件不会被打进产物，用了就是运行时画不出来（构建不报错）。\n  // 加折线就往 charts 里加 'LineChart'，要标题 / 缩放就往 components 里加\n  // 'TitleComponent' / 'DataZoomComponent' —— 名字取 echarts/charts 与 echarts/components 的导出名。\n  charts: ['BarChart', 'LineChart', 'PieChart'],\n  components: ['GridComponent', 'TooltipComponent', 'LegendComponent'],\n},"
         }
       ]
     },
