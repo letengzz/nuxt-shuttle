@@ -1,9 +1,13 @@
 # 模板本体的持续集成。
 #
-# 两个 job，都**不需要 pnpm install**：
-#   · template —— 全矩阵 dry-run 与引擎自测（gates.json 里 requires 为空的两条）；
-#   · product  —— 真在临时目录里初始化一份产物，再用 --check / verify --fast 复核。
-# 第二条是本轮新增的：模板本体自己的门禁全绿，并不等于「用户点完初始化拿到的仓库」是好的
+# 三个 job，都**不需要 pnpm install**：
+#   · template    —— 全矩阵 dry-run 与引擎自测（gates.json 里 requires 为空的两条）；
+#   · product     —— 真在临时目录里初始化一份 pnpm 产物，再用 --check / verify --fast 复核；
+#   · product-npm —— 同一件事，但仓库里只有 package-lock.json（包管理器由 lockfile 推断，
+#                    这条链本地几乎没人跑，写死 pnpm 的文案就是这么漏出去的）。
+#
+# 数 job 的时候从 `jobs:` 段之后数（`on:` 段的 push: 也是两格缩进），别用 includes('product:')。
+# 为什么还要两个产物 job：模板本体自己的门禁全绿，并不等于「用户点完初始化拿到的仓库」是好的
 # —— 删除清单、marker 改写、覆盖区、白名单这些只有在真跑一次初始化之后才走一遍。
 # 它同样不需要依赖：`--skip-install` 是有语义的（引擎会打印补装命令），
 # verify 的第 11/12 项会如实记成 SKIP 而不是 PASS。

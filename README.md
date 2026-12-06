@@ -319,8 +319,12 @@ README 这段与它必须同时改。
 ## 环境要求
 
 - Node.js **>= 22.12**（Nuxt 4.6 要求）
-- pnpm **11.x** 或 npm（只认这两种；包管理器由仓库里的 lockfile 自动推断，**不是**向导里的一个选项 ——
+- pnpm **11 或 12** 或 npm（只认这两种；包管理器由仓库里的 lockfile 自动推断，**不是**向导里的一个选项 ——
   两把 lockfile 同时存在时引擎会直接报错，一把都没有时默认 pnpm）
+
+> **pnpm 12 上同样能跑**（2026-12-06 实测 12.8.1：`pnpm install --frozen-lockfile`、
+  `allowBuilds` 的 `false` 条目被如实列进 `pnpm ignored-builds`、产物的 `build` 与 `dev` 都正常）。
+> 12 新增的「supply-chain policies」是它自己的事 —— 模板不改安装链路，也不依赖它。
 
 > **只认 `pnpm-lock.yaml` 与 `package-lock.json`**。仓库里只有 `yarn.lock` / `bun.lockb` 时
 > 会被当成「还没装过依赖」，按 pnpm 处理 —— 那不是「支持 yarn」，而是在一个 yarn 仓库里
@@ -429,8 +433,11 @@ README 这段与它必须同时改。
   `registerRoute(new NavigationRoute(createHandlerBoundToURL('/')))`，而 `createHandlerBoundToURL`
   在「`/` 不在预缓存清单里」时**直接抛** `non-precached-url` —— 也就是默认配置下 SSR / SPA 产物的
   Service Worker **根本装不上**（浏览器控制台报 `ServiceWorker script evaluation failed`），
-  不是「装上但离线打不开」。所以候选里写了 `workbox: { navigateFallback: null }`（实测四种模式的
-  `sw.js` 都能正常求值），别删。代价是「未知路由不再回落到缓存的首页」—— SSG 与混合产物里每条路由
+  不是「装上但离线打不开」。所以候选里写了 `generateSW: { navigateFallback: null }`（实测四种模式的
+  `sw.js` 都能正常求值），别删，也别把键名换回 `workbox`：`vite-plugin-pwa` 8 已把 `workbox`
+  标成弃用（构建日志原文 `You are using workbox option, which is now deprecated`），下一个大版本移除 ——
+  而它今天**仍然生效**，所以换回去本地只会多一条警告，真正的问题是升级那天 `navigateFallback`
+  悄悄回到 `/`，上面那个 `non-precached-url` 就地复活。代价是「未知路由不再回落到缓存的首页」—— SSG 与混合产物里每条路由
   都是真实的预渲染文件，按 URL 精确命中预缓存，通常无感；真要「任何路径都回首页」，就按上面的错误
   自己补一个预渲染的兜底页再把 `navigateFallback` 指过去。
   另外三点：① `manifest.icons` 故意留空 —— 模板不生成 PNG，缺图标时浏览器只是不显示安装按钮，
