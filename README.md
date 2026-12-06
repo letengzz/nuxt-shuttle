@@ -495,6 +495,23 @@ README 这段与它必须同时改。
   `Set-Cookie`），手动调一次 `$persist()` 就写回 `app=…` 了 —— 这是 SSR 的时序特性，不是插件没装上。
   想换 localStorage 就写 `{ persist: { storage: 'localStorage' } }`，代价是服务端读不到、首屏要等
   hydration；反过来 cookie 只有 4 KB 上限，别把大对象往里塞。
+- **图表候选是「必须带 config」的那一类：名单空着就画不出来**：`nuxt-echarts` 把
+  `echarts.charts` / `echarts.components` 拼成 `.nuxt/echarts.mjs` 里的 `use([...])`，名单为空时
+  生成的是 `use([])` —— 图表类型与坐标轴一个都没注册。2026-12-06 实测（echarts 6.1.0，node 里直接
+  调 `echarts/core` 的 SSR 渲染）：只 `use([SVGRenderer])` 时 `renderToSVGString()` 拿到的是
+  **233 字节、零路径几何**的空 SVG，控制台只有一行 `[ECharts] Component xAxis is used but not imported.`
+  （后面跟着「import 什么、`echarts.use` 怎么补」），而 `pnpm build`、`init`、`verify` 全绿 ——
+  这就是候选把 `charts` / `components` 写进 `config` 段的原因（B49 钉着名单非空、名字以
+  `Chart` / `Component` 结尾，与模块按 `slice(0, -5) + 'SeriesOption'` 推类型的规则一致）。
+  另有三条实测：① **服务端直出要显式给尺寸**，`<VChartServer :option="…" :init-options="{ width: 600, height: 320 }" />`
+  才得到 `viewBox="0 0 600 320"` 与真实路径；不传就是 `viewBox="0 0 undefined undefined"` 的 0×0
+  空图，同样不报错；② `<VChart>` 的 SSR 产物只是一个空壳
+  `<x-vue-echarts class="echarts"><div class="echarts-host"></div></x-vue-echarts>`，图在 hydration
+  之后才画（要首屏就有图只能用 `<VChartServer>`）；③ **样式由模块自己插**，它在 setup 里
+  `nuxt.options.css.unshift(<runtime/style.css>)`，实测产物 entry CSS 的第 1 个字节就是
+  `.vue-echarts-container,x-vue-echarts{…height:100%}` —— 所以候选的 css 槽是空的（模块的
+  style.css 也不在 `exports` 里，根本没有可 import 的路径），而 `height: 100%` 意味着容器必须有
+  确定高度，父元素没高度时图表高 0，看起来也是「什么都没画」。
 - **生产构建删日志这件事，默认配置其实做不到**：`nuxt-security` 的 `removeLoggers: true` 走的是
   `vite.esbuild.drop`，而 Vite 8 的默认压缩器是 oxc —— 两个选项同时存在时 oxc 生效、esbuild 被忽略
   （构建日志里那句 `Both esbuild and oxc options were set` 就是它）。实测：默认配置下
